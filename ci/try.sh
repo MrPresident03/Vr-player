@@ -40,6 +40,7 @@ sleep 1
 
 run local-file 14 "$PWD/work/Test clip_180_SBS.mp4"
 run site-list 10 --site 127.0.0.1:8099
+run monitor-window 8 --monitor-window --site 127.0.0.1:8099
 run site-video 14 --site 127.0.0.1:8099 --play-first
 
 grep -q "half-equirect 180°, stereo SBS" out/local-file.log

@@ -20,7 +20,10 @@ class Site(http.server.BaseHTTPRequestHandler):
         for k, v in extra:
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except ConnectionError:  # the player had enough, or was closed
+            pass
 
     def do_GET(self):
         path = self.path.split("?")[0]

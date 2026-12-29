@@ -2457,6 +2457,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.contentView = view
             window.makeKeyAndOrderFront(nil)
             window.makeFirstResponder(view)
+            // Normally only with a headset; `--monitor-window` is for automated checks
+            if CommandLine.arguments.contains("--monitor-window") {
+                makeControlWindow()
+            }
         }
         NSApp.activate(ignoringOtherApps: true)
 
