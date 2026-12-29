@@ -28,13 +28,15 @@ jobs:
         run: make -C player app VERSION=0.1.${{ github.run_number }}
       - name: Try it out
         run: ci/try.sh
-      - name: Keep what the try-out showed
+      # Printed small into the log rather than uploaded: the account's artifact
+      # storage is shared with the other apps
+      - name: What the try-out showed
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: try-out
-          path: ci/out
-          if-no-files-found: ignore
+        run: |
+          for f in ci/out/*.png; do
+            sips -Z 1280 -s format jpeg -s formatOptions 60 "$f" --out "${f%.png}.jpg" >/dev/null
+            echo "PICTURE $(basename "$f" .png) $(base64 -i "${f%.png}.jpg" | tr -d '\n')"
+          done
       - name: Disk image
         run: |
           mkdir -p dmg && cp -R "player/build/VR Player.app" dmg/ && ln -s /Applications dmg/Applications

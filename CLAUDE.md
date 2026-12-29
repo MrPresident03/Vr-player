@@ -11,7 +11,7 @@ make -C player app    # builds player/build/VR Player.app
 player/play [file]    # launch and follow the log
 ```
 
-- Every push to `main` runs `.github/workflows/build.yml`: checks, build, `ci/try.sh` (runs the app without a headset, against a clip and the stand-in site `ci/site.py`, keeping screenshots and logs as the `try-out` artifact), then a release with `VR-Player.dmg`.
+- Every push to `main` runs `.github/workflows/build.yml`: checks, build, `ci/try.sh` (runs the app without a headset, against a clip and the stand-in site `ci/site.py`, printing its logs and, as base64 `PICTURE` lines, screenshots), then a release with `VR-Player.dmg`.
 - New Swift files must be added to `CORE` or `APP_SWIFT` in `player/Makefile`. Keep `CORE` free of AppKit and libusb.
 - `--site <address> [--play-first]` opens a site at launch (automated checks).
 - The app is ad-hoc signed, so macOS forgets its permissions after each update.
