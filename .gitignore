@@ -1,0 +1,6 @@
+player/build/
+ci/out/
+ci/work/
+*.dmg
+*.o
+.DS_Store

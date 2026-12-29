@@ -1,0 +1,47 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versions
+        run: sw_vers && swiftc --version && uname -m
+      - name: Install tools
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install libusb ffmpeg
+      - name: Checks
+        run: make -C player test
+      - name: Build
+        run: make -C player app VERSION=0.1.${{ github.run_number }}
+      - name: Try it out
+        run: ci/try.sh
+      - name: Keep what the try-out showed
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: try-out
+          path: ci/out
+          if-no-files-found: ignore
+      - name: Disk image
+        run: |
+          mkdir -p dmg && cp -R "player/build/VR Player.app" dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname "VR Player" -srcfolder dmg -ov -format UDZO "VR-Player.dmg"
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v0.1.${{ github.run_number }}" VR-Player.dmg \
+            --title "VR Player 0.1.${{ github.run_number }}" --notes "$(git log -1 --format=%B)" --latest

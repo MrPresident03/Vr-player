@@ -1,0 +1,251 @@
+// Checks for the Foundation-only files: `make test` (no XCTest, no server)
+import AVFoundation
+import Foundation
+
+var passed = 0, failed = 0
+func check(_ ok: Bool, _ what: String, line: Int = #line) {
+    if ok {
+        passed += 1
+    } else {
+        failed += 1
+        print("FAIL line \(line): \(what)")
+    }
+}
+
+// MARK: - Addresses
+
+func list(_ raw: String) -> String? { SiteAddress.listURL(from: raw)?.absoluteString }
+check(list("example.com") == "https://example.com/deovr", "bare name")
+check(list(" https://example.com/ ") == "https://example.com/deovr", "root")
+check(list("https://example.com/my/list.json") == "https://example.com/my/list.json", "a full address is kept")
+check(list("deovr://https://example.com/a.json") == "https://example.com/a.json", "deovr link")
+check(list("192.168.1.5:9999") == "http://192.168.1.5:9999/deovr", "home server by number")
+check(list("nas:9999") == "http://nas:9999/deovr" && list("box.local") == "http://box.local/deovr", "home server by name")
+check(list("") == nil && list("file:///etc/passwd") == nil && list("ftp://x.com") == nil && list("https://") == nil, "garbage")
+check(SiteAddress.name(of: URL(string: "https://www.example.com/deovr")!) == "example.com", "short name")
+check(SiteAddress.name(of: URL(string: "http://nas:9999/deovr")!) == "nas:9999", "port kept")
+
+let siteSuite = "vrplayer.tests.sites"
+UserDefaults.standard.removePersistentDomain(forName: siteSuite)
+let sites = SiteStore(defaults: UserDefaults(suiteName: siteSuite)!)
+let one = URL(string: "https://one.com/deovr")!, two = URL(string: "https://two.com/deovr")!
+check(sites.add(one) && sites.add(two) && !sites.add(one) && sites.all == [one, two], "sites added once, in order")
+sites.remove(one)
+check(sites.all == [two], "removed")
+UserDefaults.standard.removePersistentDomain(forName: siteSuite)
+
+// MARK: - The list
+
+let base = URL(string: "https://example.com/deovr")!
+let libraryJSON = Data("""
+{"authorized":"0","scenes":[
+ {"name":"Recent","list":[
+  {"title":"Reef dive","videoLength":804,"video_url":"https://example.com/v/1","thumbnailUrl":"/t/1.jpg"},
+  {"title":"Café tour","videoLength":"61","video_url":"deovr://https://example.com/v/2"},
+  {"title":"Ready","videoLength":10,"is3d":"true","screenType":"dome","stereoMode":"sbs","encodings":[
+    {"name":"H264","videoSources":[{"resolution":"1080p","url":"/f/a.mp4"}]}]},
+  {"title":"nothing to play"},
+  {"title":"local file","video_url":"file:///etc/passwd"}]},
+ {"name":"Empty","list":[]},
+ {"name":"Top","list":[{"title":"Reef dive","videoLength":804,"video_url":"https://example.com/v/1"}]}]}
+""".utf8)
+let library = try! SiteParse.library(libraryJSON, from: base)
+check(library.map(\.name) == ["Recent", "Top"], "empty categories are left out")
+check(library[0].videos.map(\.title) == ["Reef dive", "Café tour", "Ready"], "entries without a usable address are left out")
+check(library[0].videos[0].thumbnail?.absoluteString == "https://example.com/t/1.jpg", "relative picture address")
+check(library[0].videos[1].details == .link(URL(string: "https://example.com/v/2")!)
+      && library[0].videos[1].length == 61, "deovr:// link, length as text")
+if case .ready(let stream) = library[0].videos[2].details {
+    check(stream.files == [SiteFile(codec: "h264", resolution: 1080, url: URL(string: "https://example.com/f/a.mp4")!)]
+          && stream.format.formatName == "site_180_SBS.mp4", "files given in the list itself")
+} else {
+    check(false, "inline entry")
+}
+func failure<T>(_ body: () throws -> T) -> SiteError? {
+    do { _ = try body(); return nil } catch { return error as? SiteError }
+}
+check(failure { try SiteParse.library(Data("<html>".utf8), from: base) } == .notAList, "a web page is not a list")
+check(failure { try SiteParse.library(Data(#"{"scenes":[],"authorized":-1}"#.utf8), from: base) } == .needsLogin, "login")
+check(SiteError.refused(410).message.contains("doesn't offer"), "a site that closed its list says so")
+
+// MARK: - A video's files
+
+let videoJSON = Data("""
+{"title":"x","screenType":"mkx200","stereoMode":"sbs","is3d":true,"encodings":[
+ {"name":"h264","videoSources":[{"resolution":2160,"url":"https://c.com/a?sig=1"},{"resolution":1080,"url":"https://c.com/b.mp4"}]},
+ {"name":"h265","videoSources":[{"resolution":2160,"url":"https://c.com/c.mp4"},{"resolution":"4K","url":"https://c.com/d.mp4"}]},
+ {"name":"av1","videoSources":[{"resolution":3840,"url":"https://c.com/e.webm"},{"resolution":2880,"url":"https://c.com/f.mp4"}]}]}
+""".utf8)
+let stream = try! SiteParse.stream(videoJSON, from: base)
+check(stream.files.count == 5, "containers macOS can't open are left out; no ending is fine")
+check(stream.best(maxResolution: nil)?.url.path == "/f.mp4", "sharpest")
+check(stream.best(maxResolution: 2160)?.url.path == "/c.mp4", "h265 wins at the same size")
+check(stream.best(maxResolution: 720)?.url.path == "/b.mp4", "all over the limit: the smallest")
+check(stream.format.formatName == "site_MKX200_SBS.mp4", "lens name")
+check(SiteFormat(screen: "sphere", stereo: "off", is3D: nil).formatName == "site_360_MONO.mp4", "360 mono")
+check(SiteFormat(screen: "dome", stereo: "sbs", is3D: false).formatName == "site_180_MONO.mp4", "is3d false wins")
+check(SiteFormat(screen: "flat", stereo: "tb", is3D: true).formatName == "site_FLATSCREEN_TB.mp4", "flat 3D film")
+check(SiteFormat(screen: nil, stereo: nil, is3D: nil).formatName == nil, "nothing said")
+check(failure { try SiteParse.stream(Data(#"{"title":"x"}"#.utf8), from: base) } == .nothingPlayable, "no files")
+
+let played = MediaSource.site(base, video: library[0].videos[0], stream: stream, file: stream.files[0])
+check(played.persistenceKey == "site:example.com|https://example.com/v/1", "key doesn't depend on the signed address")
+check(!played.isLocal && played.displayName == "Reef dive" && played.formatName == "site_MKX200_SBS.mp4", "site source")
+let local = MediaSource.local(URL(fileURLWithPath: "/v/a.mp4"))
+check(local.persistenceKey == "/v/a.mp4" && local.formatName == "a.mp4" && local.isLocal, "local source")
+
+// MARK: - Browser state
+
+var browser = SiteBrowser()
+check(browser.screen == .sites && browser.pageCount(sites: 0) == 1 && browser.pageCount(sites: 19) == 2, "starts at the sites")
+browser.open(site: base)
+let many = (0..<20).map { SiteVideo(title: "Clip \($0)", length: 0, thumbnail: nil, details: .link(URL(string: "https://e.com/\($0)")!)) }
+let categories = [SiteCategory(name: "Many", videos: many)] + library
+browser.show(categories)
+check(browser.results.count == 20 && browser.pageCount(sites: 0) == 3, "first category, paged")
+check(browser.page(by: 1, sites: 0) && Array(browser.visible(browser.results)) == Array(many[8..<16]), "second page")
+check(browser.page(by: 5, sites: 0) && browser.page == 2 && !browser.page(by: 1, sites: 0), "stops at the last page")
+check(browser.visible(browser.results).count == 4, "short last page")
+browser.show(categories)
+check(browser.page == 2, "a refresh keeps the place")
+browser.search("CAFE")
+check(browser.results.map(\.title) == ["Café tour"] && browser.page == 0, "search ignores case and accents")
+browser.search("dive reef")
+check(browser.results.count == 1, "every word, any order; the same video in two categories is found once")
+browser.search("")
+check(browser.results.count == 20, "search cleared")
+browser.showCategories()
+check(browser.visible(browser.categories).indices == 0..<3, "categories")
+browser.open(category: 2)
+check(browser.screen == .videos && browser.categoryName == "Top" && browser.results.count == 1, "category opened")
+browser.showSites()
+browser.open(site: base)
+check(browser.categoryName == "Top", "back to the same site: same place")
+browser.open(site: two)
+check(browser.categories.isEmpty && browser.results.isEmpty && browser.page == 0, "another site starts afresh")
+
+// MARK: - Panel layout
+
+func disjoint(_ rects: [CGRect]) -> Bool {
+    rects.indices.allSatisfy { i in rects.indices.allSatisfy { $0 == i || !rects[$0].intersects(rects[i]) } }
+}
+let panel = CGRect(x: 0, y: 0, width: 1024, height: 512)
+let top = [SiteLayout.sites, SiteLayout.category, SiteLayout.search]
+let bottom = [SiteLayout.files, SiteLayout.quality, SiteLayout.prev, SiteLayout.pageLabel, SiteLayout.next, SiteLayout.close]
+check(disjoint(top + SiteLayout.tiles + SiteLayout.titles + bottom), "grid doesn't overlap")
+check(disjoint(top + SiteLayout.names + bottom), "name list doesn't overlap")
+check((top + SiteLayout.tiles + SiteLayout.titles + SiteLayout.names + bottom + [SiteLayout.retry]).allSatisfy(panel.contains), "on the panel")
+check(SiteLayout.tiles[0].minY > SiteLayout.tiles[4].minY, "first row is on top")
+
+// MARK: - Frame watchdog (when to try another pixel format)
+
+check(FrameWatchdog.waitingForData(isStream: true, isPlaying: false), "buffering stream: don't count")
+check(!FrameWatchdog.waitingForData(isStream: true, isPlaying: true), "playing stream with no picture: count")
+check(!FrameWatchdog.waitingForData(isStream: false, isPlaying: false), "local files as before")
+
+// MARK: - hev1 over HTTP
+
+check(HTTPByteSource.totalLength(contentRange: "bytes 0-1/3928539866") == 3928539866, "length")
+check(HTTPByteSource.totalLength(contentRange: "bytes 0-1/*") == nil, "unknown length")
+check(HTTPByteSource.accepts(status: 206, contentRange: "bytes 100-199/500", requestedOffset: 100), "good range")
+check(!HTTPByteSource.accepts(status: 200, contentRange: nil, requestedOffset: 0), "200 refused")
+check(!HTTPByteSource.accepts(status: 206, contentRange: "bytes 0-99/500", requestedOffset: 100), "wrong offset")
+
+var head = Data("0123456789he".utf8), tail = Data("v1456789".utf8)
+RetagLoader.patch(&head, startingAt: 0, tagOffsets: [10])
+RetagLoader.patch(&tail, startingAt: 12, tagOffsets: [10])
+check(String(decoding: head + tail, as: UTF8.self) == "0123456789hvc1456789", "tag split across chunks")
+var other = Data("abcdef".utf8)
+RetagLoader.patch(&other, startingAt: 100, tagOffsets: [10])
+check(other == Data("abcdef".utf8), "chunk away from the tag is untouched")
+
+struct MemorySource: ByteSource {
+    let data: Data
+    func size() throws -> UInt64 { UInt64(data.count) }
+    func read(at offset: UInt64, count: Int) throws -> Data {
+        guard offset < UInt64(data.count) else { return Data() }
+        return data.subdata(in: Int(offset)..<min(data.count, Int(offset) + count))
+    }
+}
+if case .notHev1 = HEVTag.inspect(source: MemorySource(data: Data())) { check(true, "empty") }
+else { check(false, "empty source is not hev1") }
+// A minimal moov > trak > mdia > minf > stbl > stsd with one hev1 entry and no hvcC
+func box(_ type: String, _ body: Data) -> Data {
+    var size = UInt32(body.count + 8).bigEndian
+    return Data(bytes: &size, count: 4) + Data(type.utf8) + body
+}
+let entry = box("hev1", Data(repeating: 0, count: 78))
+let stsd = box("stsd", Data([0, 0, 0, 0, 0, 0, 0, 1]) + entry)
+let moov = box("moov", box("trak", box("mdia", box("minf", box("stbl", stsd)))))
+if case .needsRemux = HEVTag.inspect(source: MemorySource(data: moov)) { check(true, "no hvcC") }
+else { check(false, "hev1 without hvcC needs a remux") }
+
+// MARK: - Buffering notice
+
+var notice = BufferingNotice()
+check(notice.sample(waiting: true, now: 0) == nil, "not at once")
+check(notice.sample(waiting: true, now: 0.9) == nil, "a short wait stays silent")
+check(notice.sample(waiting: true, now: 1.1) == true, "shown after a second")
+check(notice.sample(waiting: true, now: 5) == nil, "only changes are reported")
+check(notice.sample(waiting: false, now: 6) == false, "cleared")
+check(notice.sample(waiting: false, now: 7) == nil, "and stays cleared")
+check(notice.sample(waiting: true, now: 8) == nil, "the next wait starts over")
+
+// MARK: - Stopping a hev1 stream
+
+// Connections are taken by the kernel and never answered
+func silentServerPort() -> UInt16 {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    var address = sockaddr_in()
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+    withUnsafeMutablePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            _ = bind(fd, $0, size)
+            _ = listen(fd, 8)
+            _ = getsockname(fd, $0, &size)
+        }
+    }
+    return UInt16(bigEndian: address.sin_port)
+}
+func startLoading(_ asset: AVURLAsset) -> DispatchSemaphore {
+    let finished = DispatchSemaphore(value: 0)
+    Task.detached {
+        _ = try? await asset.load(.duration)
+        finished.signal()
+    }
+    return finished
+}
+let silent = URL(string: "http://127.0.0.1:\(silentServerPort())/scene/1/stream")!
+
+let busyLoader = RetagLoader(url: silent, length: 100_000, tagOffsets: [], contentType: "public.mpeg-4")
+let busyAsset = busyLoader.makeAsset()
+let busy = startLoading(busyAsset)
+Thread.sleep(forTimeInterval: 0.5)
+busyLoader.invalidate()
+check(busy.wait(timeout: .now() + 3) == .success, "stopping ends a load still waiting for bytes")
+
+let goneLoader = RetagLoader(url: silent, length: 100_000, tagOffsets: [], contentType: "public.mpeg-4")
+let goneAsset = goneLoader.makeAsset()
+goneLoader.invalidate()
+check(startLoading(goneAsset).wait(timeout: .now() + 3) == .success,
+      "a request arriving after stop is refused, not a crash")
+
+// MARK: - Per-video stores
+
+let suite = "vrplayer.tests"
+UserDefaults.standard.removePersistentDomain(forName: suite)
+let scratch = UserDefaults(suiteName: suite)!
+scratch.set(["/old.mp4": 5.0], forKey: "resumePositions")
+var store = KeyedStore<Double>(name: "resumePositions", defaults: scratch)
+store["/v/a.mp4"] = 42
+check(scratch.dictionary(forKey: "resumePositions") as? [String: Double] == ["/old.mp4": 5, "/v/a.mp4": 42],
+      "saved under the store's name, next to earlier entries")
+check(scratch.object(forKey: "/v/a.mp4") == nil, "no stray key per video")
+store["/v/a.mp4"] = nil
+check(store["/v/a.mp4"] == nil && store["/old.mp4"] == 5, "removal")
+UserDefaults.standard.removePersistentDomain(forName: suite)
+
+print("\(passed) passed, \(failed) failed")
+exit(failed == 0 ? 0 : 1)
