@@ -27,7 +27,8 @@ Needs macOS 15 or later. The headset's USB cable needs a USB 3 port or adapter. 
 | ← → | 15 seconds | G | 3D layout |
 | ↑ ↓ | Volume | R | Recentre |
 | 9 0 | Brightness | J | Subtitles |
-| + − | Screen size / lens angle | B | See the room |
+| Wheel, + − | Screen size (2D and 3D films) | A | Undo all picture changes |
+| B | See the room | Esc | Quit |
 
 The log is `~/Library/Logs/VRPlayer.log`.
 

@@ -14,6 +14,10 @@ ffmpeg -v error -f lavfi -i "testsrc2=s=2048x2048:r=30:d=20" -f lavfi -i "sine=4
 	-c:a aac -movflags +faststart work/clip.mp4
 ffmpeg -v error -f lavfi -i "gradients=s=640x360:d=1:seed=7" -frames:v 1 work/thumb.jpg
 cp work/clip.mp4 "work/Test clip_180_SBS.mp4"
+# An ordinary 3D film, eyes stacked, named like Big Buck Bunny's own release
+ffmpeg -v error -f lavfi -i "testsrc2=s=1920x1080:r=30:d=20" \
+	-filter_complex "[0:v]split[t][b];[t][b]vstack,format=yuv420p[v]" -map "[v]" \
+	-c:v libx264 -preset ultrafast -movflags +faststart work/film_1080p_30fps_stereo_abl.mp4
 
 # Nothing outside the bundle and the system may be needed
 otool -L "$APP/Contents/MacOS/vrplayer" | tee out/libraries.txt
@@ -39,12 +43,14 @@ trap 'kill $SITE 2>/dev/null || true' EXIT
 sleep 1
 
 run local-file 14 "$PWD/work/Test clip_180_SBS.mp4"
+run flat-film 12 "$PWD/work/film_1080p_30fps_stereo_abl.mp4"
 run site-list 10 --site 127.0.0.1:8099
 run monitor-window 8 --monitor-window --site 127.0.0.1:8099
 run site-video 14 --site 127.0.0.1:8099 --play-first
 
 grep -q "half-equirect 180°, stereo SBS" out/local-file.log
 grep -q "decodable: yes" out/local-file.log
+grep -q "flat screen, stereo top/bottom" out/flat-film.log
 grep -q "2 categories, 13 entries" out/site-list.log
 grep -q "h265 2048" out/site-video.log
 grep -q "half-equirect 180°, stereo SBS" out/site-video.log

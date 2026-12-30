@@ -1383,11 +1383,32 @@ final class Renderer: NSObject, MTKViewDelegate {
     var detection = PlaybackConfig.Detection()
     // Flat screen width as a view angle. A viewing preference rather than a
     // property of the file, so it is global, not part of PlaybackConfig
-    var screenWidthDeg: Float = UserDefaults.standard.object(forKey: "screenSize") as? Float ?? 80 {
+    // The default is a good cinema seat; 80° (the original's) fills the lenses
+    // and reads as "zoomed in"
+    static let defaultScreenWidthDeg: Float = 55
+    var screenWidthDeg = UserDefaults.standard.object(forKey: "screenWidth") as? Float ?? defaultScreenWidthDeg {
         didSet {
-            screenWidthDeg = max(30, min(140, screenWidthDeg))
-            UserDefaults.standard.set(screenWidthDeg, forKey: "screenSize")
+            screenWidthDeg = max(20, min(140, screenWidthDeg))
+            UserDefaults.standard.set(screenWidthDeg, forKey: "screenWidth")
         }
+    }
+
+    // Undo everything done to the picture by hand: the format goes back to what
+    // was detected (config.didSet forgets the saved one), the screen to its
+    // usual size
+    func resetPicture() {
+        config = detection.config
+        screenWidthDeg = Self.defaultScreenWidthDeg
+        overlay?.showOSD("Picture reset: \(formatSummary)")
+        print("[player] picture reset: \(config.projection.label), \(config.stereo.label)")
+    }
+
+    var formatSummary: String { "\(config.projection.shortLabel) · \(config.stereo.shortLabel)" }
+
+    func changeScreenSize(by delta: Float) {
+        screenWidthDeg += delta
+        overlay?.showOSD("Screen \(Int(screenWidthDeg))°")
+        print("[player] screen size: \(Int(screenWidthDeg))°")
     }
     // The flat screen sits at ~3 m: per-eye disparity in tan units (half the
     // IPD over the distance; the UI panel uses 0.021 for ~1.5 m). Nearer than
@@ -2051,6 +2072,10 @@ final class PlayerView: MTKView {
             cycleProjection()
         case 5: // G
             cycleStereo()
+        case 0: // A — back to the automatic picture settings
+            if r.video != nil {
+                r.resetPicture()
+            }
         case 9: // V
             r.config.flipV *= -1
             print("[player] vertical flip: \(r.config.flipV < 0 ? "on" : "off")")
@@ -2141,9 +2166,7 @@ final class PlayerView: MTKView {
             return
         }
         if r.video != nil, r.config.projection == .flat {
-            r.screenWidthDeg += delta
-            r.overlay?.showOSD("Screen \(Int(r.screenWidthDeg))°")
-            print("[player] screen size: \(Int(r.screenWidthDeg))°")
+            r.changeScreenSize(by: delta)
             return
         }
         r.config.fisheyeFovDeg += delta
@@ -2204,6 +2227,7 @@ final class PlayerView: MTKView {
         let all = Projection.allCases
         let next = all[(all.firstIndex(of: r.config.projection)! + 1) % all.count]
         r.config.projection = next
+        r.overlay?.showOSD("\(r.formatSummary) — A to reset")
         print("[player] projection: \(next.label)")
     }
 
@@ -2212,6 +2236,7 @@ final class PlayerView: MTKView {
         let all = StereoLayout.allCases
         let next = all[(all.firstIndex(of: r.config.stereo)! + 1) % all.count]
         r.config.stereo = next
+        r.overlay?.showOSD("\(r.formatSummary) — A to reset")
         print("[player] stereo: \(next.label)")
     }
 
@@ -2235,7 +2260,12 @@ final class PlayerView: MTKView {
         // Touchpad deltas are "precise" and much smaller than a wheel click
         scrollAccum += event.scrollingDeltaY / (event.hasPreciseScrollingDeltas ? 28 : 1)
         while abs(scrollAccum) >= 1 {
-            renderer?.overlay?.scrollPicker(rows: scrollAccum > 0 ? -1 : 1)
+            // Over a film on the flat screen the wheel moves it closer or away
+            if let r = renderer, r.video != nil, r.config.projection == .flat, r.overlay?.showsList != true {
+                r.changeScreenSize(by: scrollAccum > 0 ? 3 : -3)
+            } else {
+                renderer?.overlay?.scrollPicker(rows: scrollAccum > 0 ? -1 : 1)
+            }
             scrollAccum -= scrollAccum > 0 ? 1 : -1
         }
     }
@@ -2362,6 +2392,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Builds up to 0.1.3 had no way back from F and G and remembered
+        // whatever they were left at
+        if !UserDefaults.standard.bool(forKey: "formatsCleared") {
+            UserDefaults.standard.removeObject(forKey: "fileFormats")
+            UserDefaults.standard.set(true, forKey: "formatsCleared")
+        }
+
         // USB tracking
         var calibration = [Float](repeating: 0, count: 8)
         let usbOK = psvr2_start() == 0
@@ -2625,7 +2662,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let deskScreen = NSScreen.screens.first {
             !$0.localizedName.localizedCaseInsensitiveContains("PS VR2")
         } ?? NSScreen.main!
-        let size = NSSize(width: 620, height: 668)
+        let size = NSSize(width: 620, height: 693)
         let frame = NSRect(
             x: deskScreen.visibleFrame.maxX - size.width - 24,
             y: deskScreen.visibleFrame.minY + 24,
@@ -2691,7 +2728,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         addRow("Vertical flip", id: "flip", key: "V")
         addRow("Stereo depth", id: "depth", key: ", / .")
         addRow("Fisheye FOV", id: "fov", key: "+ / −")
-        addRow("Screen size (flat)", id: "screen", key: "+ / −")
+        addRow("Screen size (flat)", id: "screen", key: "wheel · + / −")
+        addRow("Undo picture changes", id: "auto", key: "A")
         addHeader("Cameras (passthrough)")
         addRow("Mode", id: "pt", key: "B · double Fn")
         addRow("Stereo/mono", id: "ptmode", key: "M")
@@ -2712,7 +2750,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let footer = NSTextField(wrappingLabelWithString:
             "Fn button: single — recenter · double — camera view · long — center on gaze\n"
-            + "Mouse: move — panel · click — select · right-drag — tilt scene · wheel — file list\n"
+            + "Mouse: move — panel · click — select · right-drag — tilt scene · wheel — screen size, lists\n"
             + "Touchpad: same — two fingers scroll the list, a two-finger press "
             + "with a drag tilts the scene")
         footer.font = .systemFont(ofSize: 11.5)
@@ -2792,6 +2830,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         set("depth", cfg.depth == 0 ? "0 (default)" : String(format: "%+.3f", cfg.depth))
         set("fov", String(format: "%.0f°", cfg.fisheyeFovDeg))
         set("screen", String(format: "%.0f° wide", r.screenWidthDeg))
+        set("auto", r.config == r.detection.config ? "nothing changed" : "changed by hand")
 
         set("bright", "\(Int((HeadsetBrightness.value * 100).rounded()))%")
 

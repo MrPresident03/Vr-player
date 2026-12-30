@@ -42,7 +42,7 @@ final class UIOverlay {
         case stopVideo // close the file and return to the list
         case timeline
         // "Format" submenu: explicit selection instead of cycling
-        case showFormat, formatDone
+        case showFormat, formatDone, formatReset
         case setProjection(Projection), setStereo(StereoLayout), setSpeed(Float)
         case toggleFlip, fovDown, fovUp
         case cycleSpeed
@@ -280,7 +280,10 @@ final class UIOverlay {
         ])
 
         buttons.append(Button(
-            rect: CGRect(x: (Double(Self.texW) - 300) / 2, y: 14, width: 300, height: 56),
+            rect: CGRect(x: Double(Self.texW) / 2 - 308, y: 14, width: 300, height: 56),
+            label: { "Reset picture" }, action: .formatReset))
+        buttons.append(Button(
+            rect: CGRect(x: Double(Self.texW) / 2 + 8, y: 14, width: 300, height: 56),
             label: { "Done" }, action: .formatDone))
     }
 
@@ -544,6 +547,9 @@ final class UIOverlay {
         redrawSoon()
     }
 
+    // The panel is up with something to scroll
+    var showsList: Bool { active && (mode == .picker || mode == .sites) }
+
     // MARK: - Lifecycle
 
     // Called every frame from the render loop
@@ -798,6 +804,10 @@ final class UIOverlay {
             mode = .controls
             buildControlButtons()
             redrawSoon()
+        case .formatReset:
+            renderer?.resetPicture()
+            buildFormatButtons()
+            redrawSoon()
         case .setProjection(let p):
             renderer?.config.projection = p
             print("[player] projection: \(p.label)")
@@ -839,7 +849,7 @@ final class UIOverlay {
     private func adjustSize(by delta: Float) {
         guard let r = renderer else { return }
         if r.config.projection == .flat {
-            r.screenWidthDeg += delta
+            r.changeScreenSize(by: delta)
         } else {
             r.config.fisheyeFovDeg += delta
         }
