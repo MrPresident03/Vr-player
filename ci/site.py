@@ -40,7 +40,7 @@ class Site(http.server.BaseHTTPRequestHandler):
         if not os.path.isfile(file):
             return self.reply(b"", "text/plain", 404)
         data = open(file, "rb").read()
-        kind = "video/mp4" if file.endswith(".mp4") else "image/jpeg"
+        kind = {".mp4": "video/mp4", ".html": "text/html"}.get(os.path.splitext(file)[1], "image/jpeg")
         wanted = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
         if not wanted:
             return self.reply(data, kind, extra=[("Accept-Ranges", "bytes")])

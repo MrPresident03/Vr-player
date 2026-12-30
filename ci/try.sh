@@ -1,8 +1,10 @@
 #!/bin/bash
 # Runs the built app without a headset (it then draws into a window), plays a
-# local 180° 3D file and one from a stand-in site, and keeps pictures and logs.
+# local 180° 3D file, one from a stand-in site and videos on a stand-in web page,
+# and keeps pictures and logs. With an argument: only the runs starting with it.
 set -euo pipefail
 cd "$(dirname "$0")"
+ONLY="${1:-}"
 rm -rf out work && mkdir -p out work
 APP="$PWD/../player/build/VR Player.app"
 LOG="$HOME/Library/Logs/VRPlayer.log"
@@ -19,6 +21,13 @@ ffmpeg -v error -f lavfi -i "testsrc2=s=1920x1080:r=30:d=20" \
 	-filter_complex "[0:v]split[t][b];[t][b]vstack,format=yuv420p[v]" -map "[v]" \
 	-c:v libx264 -preset ultrafast -movflags +faststart work/film_1080p_30fps_stereo_abl.mp4
 
+# A 360° film as YouTube sends it (a cube), and the same one as a plain sphere
+ffmpeg -v error -f lavfi -i "testsrc2=s=1920x960:r=30:d=20" -filter_complex \
+	"[0:v]drawgrid=w=160:h=160:t=4:c=white,split[a][b];[b]v360=e:eac:w=1920:h=1080,format=yuv420p[cube];[a]format=yuv420p[ball]" \
+	-map "[ball]" -c:v libx264 -preset ultrafast -movflags +faststart work/ball_360_mono.mp4 \
+	-map "[cube]" -c:v libx264 -preset ultrafast -movflags +faststart work/cube.mp4
+cp web.html work/
+
 # Nothing outside the bundle and the system may be needed
 otool -L "$APP/Contents/MacOS/vrplayer" | tee out/libraries.txt
 if otool -L "$APP/Contents/MacOS/vrplayer" | grep -E '/opt/homebrew|/usr/local'; then
@@ -27,6 +36,7 @@ fi
 
 run() { # name, seconds, arguments…
 	local name="$1" seconds="$2"; shift 2
+	[[ "$name" == "$ONLY"* ]] || return 0
 	open -n "$APP" --args "$@"
 	sleep "$seconds"
 	screencapture -x "out/$name.png" || true
@@ -39,7 +49,8 @@ run() { # name, seconds, arguments…
 }
 
 python3 site.py work 8099 & SITE=$!
-trap 'kill $SITE 2>/dev/null || true' EXIT
+python3 site.py work 8098 & OTHER=$!
+trap 'kill $SITE $OTHER 2>/dev/null || true' EXIT
 sleep 1
 
 run local-file 14 "$PWD/work/Test clip_180_SBS.mp4"
@@ -48,11 +59,42 @@ run site-list 10 --site 127.0.0.1:8099
 run monitor-window 8 --monitor-window --site 127.0.0.1:8099
 run site-video 14 --site 127.0.0.1:8099 --play-first
 
-grep -q "half-equirect 180°, stereo SBS" out/local-file.log
-grep -q "decodable: yes" out/local-file.log
-grep -q "flat screen, stereo top/bottom" out/flat-film.log
-grep -q "2 categories, 13 entries" out/site-list.log
-grep -q "h265 2048" out/site-video.log
-grep -q "half-equirect 180°, stereo SBS" out/site-video.log
-grep -q "decodable: yes" out/site-video.log
+PAGE="127.0.0.1:8099/web.html"
+# The page fills more of the small test window that way
+defaults write "$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")" pageWidth -float 105
+# Mouse and keyboard on a page, and its video in its own place
+run web-page 13 --web "$PAGE?src=clip.mp4" --web-do "wait 5; move 110 150; click; wait 1; type hi there; wait 1; say"
+# The site's own full-screen button puts the video in VR; Esc brings the page back
+run web-video 14 --web "$PAGE?src=clip.mp4" --web-do "wait 5; move 590 545; click; wait 5; say"
+run web-back 16 --web "$PAGE?src=clip.mp4" --web-do "wait 5; watch; wait 3; key 49; wait 1; say; key 53; wait 2; say"
+# A player that keeps its video out of the page, from another server, and the F key
+run web-cube 15 --web "$PAGE?hidden=1&src=http://127.0.0.1:8098/cube.mp4" --web-do "wait 5; watch; wait 3; key 3; wait 1; say"
+run web-ball 9 "$PWD/work/ball_360_mono.mp4"
+run web-start 8 --web ""
+# The headset comes off: the same page as a window on the monitor
+run web-monitor 10 --web "$PAGE?src=clip.mp4" --web-do "wait 5; off"
+run web-again 14 --web "$PAGE?src=clip.mp4" --web-do "wait 4; off; wait 2; on; wait 2; say; watch; wait 2; say"
+
+has() { # run, text
+	[[ "$1" == "$ONLY"* ]] || return 0
+	grep -q -- "$2" "out/$1.log" || { echo "$1: “$2” is missing"; FAILED=1; }
+}
+FAILED=0
+has local-file "half-equirect 180°, stereo SBS"
+has local-file "decodable: yes"
+has flat-film "flat screen, stereo top/bottom"
+has site-list "2 categories, 13 entries"
+has site-video "h265 2048"
+has site-video "half-equirect 180°, stereo SBS"
+has site-video "decodable: yes"
+has web-page "pressed, typed hi there"
+has web-video "watching in VR: 4096×2048, half-equirect 180°, stereo SBS"
+has web-video "say.*\|\[check\] watching"
+has web-back "\[check\] watching.*paused"
+has web-back "\[check\] page"
+has web-cube "watching in VR: 1920×1080, flat screen, mono"
+has web-cube "projection: 360° cube"
+has web-again "\\[check\\] page.*2560×1544"
+has web-again "\\[check\\] watching.*4096×2048"
+[[ $FAILED == 0 ]] || exit 1
 echo "Try-out passed"

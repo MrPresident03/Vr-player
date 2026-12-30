@@ -71,12 +71,13 @@ private final class SiteThumbnails {
 final class SiteView {
     private enum Action {
         case sites, categories, search, site(URL), category(Int), video(SiteVideo)
-        case files, quality, prev, next, close, retry
+        case files, web, quality, prev, next, close, retry
     }
 
     var onChange: (() -> Void)?
     var onOpenVideo: ((URL, SiteVideo) -> Void)? // site, video
     var onFiles: (() -> Void)?
+    var onWeb: (() -> Void)?
     var onClose: (() -> Void)?
 
     private let client = SiteClient()
@@ -192,6 +193,7 @@ final class SiteView {
         out.append((SiteLayout.next, .next))
         switch browser.screen {
         case .sites:
+            out.append((SiteLayout.quality, .web))
             out += zip(SiteLayout.names, browser.visible(store.all)).map { ($0, .site($1)) }
         case .categories:
             // An ArraySlice keeps the indices of the whole list
@@ -242,6 +244,9 @@ final class SiteView {
         case .files:
             onFiles?()
             return
+        case .web:
+            onWeb?()
+            return
         case .close:
             onClose?()
             return
@@ -290,6 +295,7 @@ final class SiteView {
                     drawTile(ctx, video, slot: slot, hover: hover)
                 }
             case .files: button(ctx, element.rect, "Files", hover: hover)
+            case .web: button(ctx, element.rect, "🌐 Web", hover: hover)
             case .quality: button(ctx, element.rect, "Quality: \(SiteQuality.current.label)", hover: hover)
             case .close: button(ctx, element.rect, "Close", hover: hover)
             case .prev: button(ctx, element.rect, "◀", hover: hover)

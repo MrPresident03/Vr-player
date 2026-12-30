@@ -7,6 +7,7 @@
 // Keys: Space — pause, R — recenter, F — projection, G — stereo layout,
 // V — vertical flip, arrows — seek / volume, 9/0 — brightness,
 // +/- — fisheye FOV or flat screen size, Q — quit.
+// While a web page is up (webview.swift) keys and mouse belong to the page.
 
 import AppKit
 import AVFoundation
@@ -51,6 +52,7 @@ struct Uniforms {
     float4 p6;       // x: camera convergence, y: video stereo depth (fractions of frame), z: mipmapped sphere video, w: cubic luma
     float4 p7;       // flat screen: half-sizes in tan units (xy), eye disparity (z), background brightness (w)
     float4 p8;       // subtitles: x on, y center (tan up), zw half-sizes in tan units
+    float4 p9;       // web page: x cursor on, yz its place on the flat screen (uv)
 };
 
 constant float FX = 0.3585564;
@@ -115,6 +117,32 @@ static float2 flat_uv(float3 w, int eye, float4 p, thread bool &valid) {
     float2 uv = float2(sx / (2.0 * p.x) + 0.5, 0.5 - sy / (2.0 * p.y));
     valid = all(uv >= 0.0) && all(uv <= 1.0);
     return uv;
+}
+
+// YouTube's 360° picture (mode 4), an equi-angular cube: left | front | right
+// over down | back | up, the lower row turned on its side, each face spreading
+// its 90° evenly and separated from its neighbours by 2 pixels at the frame's
+// edges. With two eyes they stand side by side, each turned 90° to the left.
+// Checked against ffmpeg's v360 filter
+static float2 cube_uv(float3 w, int stereo, int eye, float2 texSize) {
+    float3 v = float3(w.x, -w.y, -w.z); // right, down, forward
+    float3 a = fabs(v);
+    float2 f, cell;
+    if (a.z >= a.x && a.z >= a.y) {
+        f = v.z > 0.0 ? v.xy / v.z : float2(v.y, v.x) / v.z;
+        cell = v.z > 0.0 ? float2(1.0, 0.0) : float2(1.0, 1.0);
+    } else if (a.x >= a.y) {
+        f = float2(-v.z, v.x > 0.0 ? v.y : -v.y) / v.x;
+        cell = float2(v.x > 0.0 ? 2.0 : 0.0, 0.0);
+    } else {
+        f = float2(-v.z, v.y > 0.0 ? -v.x : v.x) / v.y;
+        cell = float2(v.y > 0.0 ? 0.0 : 2.0, 1.0);
+    }
+    float2 q = atan(f) * (2.0 / PI) + 0.5;
+    float2 pad = 2.0 / (stereo == 1 ? float2(texSize.y, texSize.x * 0.5) : texSize);
+    float2 uv = float2((q.x + cell.x) * (1.0 - 2.0 * pad.x) / 3.0 + pad.x,
+                       q.y * (0.5 - 2.0 * pad.y) + pad.y + 0.5 * cell.y);
+    return stereo == 1 ? float2(0.5 * uv.y + (eye == 1 ? 0.5 : 0.0), 1.0 - uv.x) : uv;
 }
 
 // Frames come in native YUV 4:2:0 (a third of the memory of BGRA: critical
@@ -293,13 +321,25 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                 float lod = max(log2(max(texels.x, texels.y)), 0.0);
                 sampled = sample_video(videoY, videoCbCr, smpMip, layout_uv(suv, stereo, eye), lod, uni.p4,
                                        uni.p6.w > 0.5);
+                if (uni.p9.x > 0.5) {
+                    // Mouse cursor on a web page: white dot with a dark outline
+                    float d = length((suv - uni.p9.yz) * 2.0 * uni.p7.xy);
+                    sampled = mix(sampled, float3(0.0), 1.0 - smoothstep(0.0085, 0.0100, d));
+                    sampled = mix(sampled, float3(1.0), 1.0 - smoothstep(0.0055, 0.0070, d));
+                }
             } else {
                 sampled = float3(0.16);
             }
         } else {
-            float2 uv = project_dir(w, mode, stereo, eye, fovRad, depthShift, valid);
-            if (!valid) {
-                continue;
+            float2 frameSize = float2(videoY.get_width(), videoY.get_height());
+            float2 uv;
+            if (mode == 4) {
+                uv = cube_uv(w, stereo, eye, frameSize);
+            } else {
+                uv = project_dir(w, mode, stereo, eye, fovRad, depthShift, valid);
+                if (!valid) {
+                    continue;
+                }
             }
             // Sources denser than the panel (8K) come as a mipmapped copy
             // (p6.z, see Renderer.sphereNeedsMip): the level follows the
@@ -308,14 +348,17 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             if (hasVideo && uni.p6.z > 0.5) {
                 float pixTan = 0.000921 * scale[ch] * length(float2(k3, k4));
                 float ang = pixTan * rsqrt(1.0 + tanx * tanx + tanyDown * tanyDown);
-                float2 eyeTex = float2(videoY.get_width(), videoY.get_height());
+                float2 eyeTex = frameSize;
                 if (stereo == 1) {
                     eyeTex.x *= 0.5;
                 } else if (stereo == 2) {
                     eyeTex.y *= 0.5;
                 }
                 float2 texels;
-                if (mode == 2) {
+                if (mode == 4) {
+                    // a face, a quarter turn, is a third by a half of the picture
+                    texels = ang / (0.5 * PI) * (stereo == 1 ? eyeTex.yx : eyeTex) * float2(1.0 / 3.0, 0.5);
+                } else if (mode == 2) {
                     // equidistant fisheye: tangential stretch theta/sin(theta)
                     float theta = acos(clamp(-w.z, -1.0, 1.0));
                     float stretch = theta > 1e-3 ? theta / sin(theta) : 1.0;
@@ -447,6 +490,7 @@ enum Projection: Int32, CaseIterable {
     case equirect180 = 1
     case fisheye = 2
     case flat = 3 // ordinary 2D/3D movie on a virtual screen
+    case cube = 4 // how YouTube sends 360° videos
 
     var label: String {
         switch self {
@@ -454,6 +498,7 @@ enum Projection: Int32, CaseIterable {
         case .equirect180: return "half-equirect 180°"
         case .fisheye: return "fisheye"
         case .flat: return "flat screen"
+        case .cube: return "360° cube (YouTube)"
         }
     }
 
@@ -463,6 +508,7 @@ enum Projection: Int32, CaseIterable {
         case .equirect180: return "180°"
         case .fisheye: return "fisheye"
         case .flat: return "Flat"
+        case .cube: return "YouTube"
         }
     }
 }
@@ -599,6 +645,9 @@ struct PlaybackConfig: Equatable {
         } else if tokens.contains("FLATSCREEN") { // SiteFormat.formatName
             d.config.projection = .flat
             d.projectionFromName = true
+        } else if tokens.contains("EAC") { // WebFormat.formatName
+            d.config.projection = .cube
+            d.projectionFromName = true
         } else if standalone("360") {
             d.config.projection = .equirect360
             d.projectionFromName = true
@@ -617,7 +666,7 @@ struct PlaybackConfig: Equatable {
         } else if hasToken(["MONO"]) {
             d.config.stereo = .mono
             d.stereoFromName = true
-        } else if d.config.projection == .equirect360 {
+        } else if d.config.projection == .equirect360 || d.config.projection == .cube {
             // An untagged full sphere is almost always mono; untagged 180 and
             // fisheye are almost always SBS (the default)
             d.config.stereo = .mono
@@ -791,7 +840,8 @@ struct Uniforms {
     var p5: SIMD4<Float> // passthrough on, camera FOV (rad), brightness, camera mode
     var p6: SIMD4<Float> // camera convergence, video stereo depth, mipmapped sphere video, cubic luma
     var p7: SIMD4<Float> // flat screen: half-sizes in tan units, eye disparity, background brightness
-    var p8: SIMD4<Float> // subtitles: on, center (tan up), half-sizes in tan units
+    var p8: SIMD4<Float>
+    var p9: SIMD4<Float> // subtitles: on, center (tan up), half-sizes in tan units
 }
 
 // MARK: - Video
@@ -1089,63 +1139,10 @@ final class VideoSource {
     }
 
     func routeAudioToHeadset() {
-        // Find the "PS VR2" audio output via CoreAudio and route sound there
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr else { return }
-        let count = Int(size) / MemoryLayout<AudioDeviceID>.size
-        var ids = [AudioDeviceID](repeating: 0, count: count)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &ids) == noErr else { return }
-
-        for id in ids {
-            var nameAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioObjectPropertyName,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain)
-            var name: CFString = "" as CFString
-            var nameSize = UInt32(MemoryLayout<CFString>.size)
-            let err = withUnsafeMutablePointer(to: &name) { ptr -> OSStatus in
-                AudioObjectGetPropertyData(id, &nameAddr, 0, nil, &nameSize, ptr)
-            }
-            guard err == noErr else { continue }
-            if (name as String).contains("PS VR2") || (name as String).contains("PSVR2") {
-                // The headset exposes more than one device under this name,
-                // including its input-only mic. Routing AVPlayer's output to
-                // a device with no output streams silently breaks audio
-                // rendering — which stalls playback entirely, since
-                // AVPlayer's clock is normally driven by the audio output
-                var streamAddr = AudioObjectPropertyAddress(
-                    mSelector: kAudioDevicePropertyStreams,
-                    mScope: kAudioObjectPropertyScopeOutput,
-                    mElement: kAudioObjectPropertyElementMain)
-                var streamSize: UInt32 = 0
-                let hasOutput = AudioObjectGetPropertyDataSize(id, &streamAddr, 0, nil, &streamSize) == noErr
-                    && streamSize > 0
-                guard hasOutput else {
-                    print("[audio] skipping input-only device: \(name)")
-                    continue
-                }
-
-                var uidAddr = AudioObjectPropertyAddress(
-                    mSelector: kAudioDevicePropertyDeviceUID,
-                    mScope: kAudioObjectPropertyScopeGlobal,
-                    mElement: kAudioObjectPropertyElementMain)
-                var uid: CFString = "" as CFString
-                var uidSize = UInt32(MemoryLayout<CFString>.size)
-                let uidErr = withUnsafeMutablePointer(to: &uid) { ptr -> OSStatus in
-                    AudioObjectGetPropertyData(id, &uidAddr, 0, nil, &uidSize, ptr)
-                }
-                if uidErr == noErr {
-                    player.audioOutputDeviceUniqueID = uid as String
-                    audioDeviceID = id
-                    print("[audio] Audio routed to headset: \(name)")
-                }
-                return
-            }
-        }
+        guard let device = HeadsetAudio.find() else { return }
+        player.audioOutputDeviceUniqueID = device.uid
+        audioDeviceID = device.id
+        print("[audio] Audio routed to headset: \(device.name)")
     }
 
     // The device's "virtual" system volume ('vmvc') — controlled by the slider
@@ -1361,13 +1358,21 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var envTexture: MTLTexture?
     let tracker = HeadTracker()
     var video: VideoSource?
+    // The web browser, while it is open. Never together with a video of our own
+    var web: WebBrowser?
+    // What the panel and the keys control; nil — nothing is playing
+    var playing: PlaybackControls? {
+        if let video { return video }
+        return web?.state == .watching ? web : nil
+    }
+    private var formatKey: String? { video?.source.persistenceKey ?? (web?.state == .watching ? web?.videoKey : nil) }
     // H key: retag the open file from hev1 to hvc1 (AppDelegate.fixHEV1)
     var onFixHEV1: (() -> Void)?
     // Every change made while a file is open (keys, Format menu) is a manual
     // choice: remembered per file unless it matches the automatic guess
     var config: PlaybackConfig {
         didSet {
-            guard !loadingFormat, config != oldValue, let key = video?.source.persistenceKey else { return }
+            guard !loadingFormat, config != oldValue, let key = formatKey else { return }
             FormatStore.set(config == detection.config ? nil : config, for: key)
         }
     }
@@ -1391,6 +1396,32 @@ final class Renderer: NSObject, MTKViewDelegate {
             screenWidthDeg = max(20, min(140, screenWidthDeg))
             UserDefaults.standard.set(screenWidthDeg, forKey: "screenWidth")
         }
+    }
+
+    // The same for web pages: text wants a larger screen than a film
+    static let defaultPageWidthDeg: Float = 70
+    private(set) var pageWidthDeg = UserDefaults.standard.object(forKey: "pageWidth") as? Float ?? defaultPageWidthDeg
+
+    func changePageSize(by delta: Float) {
+        pageWidthDeg = max(40, min(120, pageWidthDeg + delta))
+        UserDefaults.standard.set(pageWidthDeg, forKey: "pageWidth")
+        print("[web] page size: \(Int(pageWidthDeg))°")
+    }
+
+    // The browser's video is up in VR, or another one started in it
+    func webVideoShown() {
+        guard let web, let shown = web.video else { return }
+        detection = PlaybackConfig.detect(from: web.formatName)
+        _ = detection.apply(projectionKind: nil, viewPacking: nil, multiview: false,
+                            width: shown.width, height: shown.height)
+        let remembered = FormatStore.config(for: web.videoKey)
+        loadConfig(remembered ?? detection.config)
+        playbackRate = 1
+        let coarse = WebFormat.isCoarse(shown, wrapped: config.projection != .flat)
+        overlay?.showOSD(coarse ? "Only \(shown.width)×\(shown.height) — pick a higher quality on the page (Esc)"
+                                : "\(formatSummary) — F shape, G 3D, Esc back", duration: coarse ? 6 : 4)
+        print("[web] watching in VR: \(shown.width)×\(shown.height), \(config.projection.label), \(config.stereo.label)"
+            + (remembered != nil ? " (remembered manual choice)" : ""))
     }
 
     // Undo everything done to the picture by hand: the format goes back to what
@@ -1597,8 +1628,8 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func setPlaybackRate(_ v: Float) {
         playbackRate = v
-        if let p = video?.player, p.rate != 0 {
-            p.rate = v
+        if let playing, !playing.isPaused {
+            playing.play(rate: v)
         }
         overlay?.showOSD(String(format: "Speed %g×", v))
         print(String(format: "[player] speed: %g×", v))
@@ -1614,7 +1645,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             pt.stop()
             if pausedByPassthrough {
                 pausedByPassthrough = false
-                video?.player.rate = playbackRate
+                playing?.play(rate: playbackRate)
             }
             return
         }
@@ -1622,8 +1653,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             overlay?.showOSD("Cameras failed to start (see log)")
             return
         }
-        if let p = video?.player, p.rate != 0 {
-            p.pause()
+        if let playing, !playing.isPaused {
+            playing.pause()
             pausedByPassthrough = true
         }
         // No OSD or panel over the cameras: a clear view of the room
@@ -1632,15 +1663,21 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     // Stop: close the file (position is saved) and return to the file list
+    // The browser with its page up (not a video of it in VR)
+    private var showsPage: Bool { video == nil && web?.state == .page && web?.texture != nil }
+    // The frame being shown: our own video's, or the browser's picture
+    private var sourceTexture: MTLTexture? { video != nil ? video?.textureY : web?.texture }
+
     // Flat screen geometry for the shader (Uniforms.p7): half-sizes in tan
     // units from the width angle and the eye picture aspect, disparity,
     // surround brightness (0 — black while the panorama is not loaded yet)
     private func flatScreenParams(_ flat: Bool) -> SIMD4<Float> {
         guard flat else { return SIMD4(1, 1, 0, 0) }
+        let page = showsPage
         let aspect = PlaybackConfig.flatAspect(
-            width: video?.textureY?.width ?? 0, height: video?.textureY?.height ?? 0,
-            stereo: config.stereo)
-        let halfW = tanf(screenWidthDeg * .pi / 360)
+            width: sourceTexture?.width ?? 0, height: sourceTexture?.height ?? 0,
+            stereo: page ? .mono : config.stereo)
+        let halfW = tanf((page ? pageWidthDeg : screenWidthDeg) * .pi / 360)
         return SIMD4(halfW, halfW / aspect, Self.screenDisparity,
                      envTexture != nil ? Self.screenSurround : 0)
     }
@@ -1712,10 +1749,15 @@ final class Renderer: NSObject, MTKViewDelegate {
     // each panel pixel covers more of the picture) is the point where it pays
     // for the per-frame blit. Lower-res sources are magnified: no mips there
     private func sphereNeedsMip() -> Bool {
-        guard let v = video, let y = v.textureY, config.projection != .flat else { return false }
+        guard let y = sourceTexture, config.projection != .flat else { return false }
         var eyeW = Float(y.width)
         var eyeH = Float(y.height)
         if config.stereo == .sbs { eyeW *= 0.5 } else if config.stereo == .tb { eyeH *= 0.5 }
+        if config.projection == .cube {
+            // faces of a quarter turn, on their side when there are two eyes
+            let face = config.stereo == .sbs ? min(eyeW / 2, eyeH / 3) : min(eyeW / 3, eyeH / 2)
+            return face / 90 >= 17
+        }
         let degrees: Float
         let texels: Float
         switch config.projection {
@@ -1727,6 +1769,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     func stopVideo() {
+        if video == nil, web?.state == .watching {
+            web?.showPage()
+            return
+        }
         guard let v = video else { return }
         v.savePosition()
         v.stop()
@@ -1782,16 +1828,17 @@ final class Renderer: NSObject, MTKViewDelegate {
         // The player needs the mouse only while the headset is worn: take it
         // off and the cursor is free — no alt-tabbing just for the mouse
         overlay?.setWorn(wornState)
+        web?.setInHeadset(wornState)
 
-        guard let player = video?.player else { return }
+        guard let playing else { return }
         if !wornState {
-            if player.rate != 0 {
-                player.pause()
+            if !playing.isPaused {
+                playing.pause()
                 autoPaused = true
                 print("[player] headset off — pausing")
             }
         } else if autoPaused {
-            player.rate = playbackRate
+            playing.play(rate: playbackRate)
             autoPaused = false
             print("[player] headset on — resuming")
         }
@@ -1848,6 +1895,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         overlay?.tick()
         video?.updateTexture()
+        web?.update()
         passthrough?.update()
 
         // currentDrawable blocks while all drawables are in flight — the pose
@@ -1855,9 +1903,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let drawable = view.currentDrawable,
               let rpd = view.currentRenderPassDescriptor,
               let cmd = queue.makeCommandBuffer() else { return }
-        let flat = video != nil && config.projection == .flat
+        // The browser's picture has room for its own smaller copies
+        let webTexture = video == nil ? web?.texture : nil
+        let page = showsPage
+        let flat = page || ((video != nil || webTexture != nil) && config.projection == .flat)
         let sphereMip = !flat && sphereNeedsMip()
-        let flatFrame = flat || sphereMip ? mipmappedVideo(cmd) : nil
+        if webTexture != nil, flat || sphereMip {
+            web?.makeMipmaps(cmd)
+        }
+        let flatFrame = webTexture.map { (y: $0, cbcr: $0) } ?? (flat || sphereMip ? mipmappedVideo(cmd) : nil)
         if !flat && !sphereMip {
             mipY = nil
             mipCbCr = nil
@@ -1912,7 +1966,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // With no file open, show the environment panorama: it goes through
         // the shader's video path as a 360° mono BGRA "video"
-        let env = video == nil ? envTexture : nil
+        let env = video == nil && webTexture == nil ? envTexture : nil
 
         let subtitle = subtitleParams(flat: flat)
         var uni = Uniforms(
@@ -1921,10 +1975,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             calibL: SIMD4(calibration[0], calibration[1], calibration[4], calibration[5]),
             calibR: SIMD4(calibration[2], calibration[3], calibration[6], calibration[7]),
             p0: SIMD4(
-                Float((env != nil ? .equirect360 : config.projection).rawValue),
-                Float((env != nil ? .mono : config.stereo).rawValue),
+                Float((env != nil ? .equirect360 : page ? .flat : config.projection).rawValue),
+                Float((env != nil || page ? .mono : config.stereo).rawValue),
                 config.fisheyeFovDeg * .pi / 180,
-                env != nil ? 1 : config.flipV),
+                env != nil || page ? 1 : config.flipV),
             p1: SIMD4(gyroW.x, gyroW.y, gyroW.z, scanoutDuration),
             p2: SIMD4(
                 chromaticEnabled ? 1 : 0,
@@ -1935,19 +1989,20 @@ final class Renderer: NSObject, MTKViewDelegate {
                 Float((overlay?.active ?? false) ? overlay!.cursorV : -10)),
             p3: SIMD4(panelCenter.x, panelCenter.y, panelHalf.x, panelHalf.y),
             p4: SIMD4(
-                video?.textureY != nil || env != nil ? 1 : 0,
+                video?.textureY != nil || webTexture != nil || env != nil ? 1 : 0,
                 (video?.fullRange ?? false) ? 1 : 0,
                 (video?.bt2020 ?? false) ? 1 : 0,
-                video?.isBGRA ?? false || env != nil ? 1 : 0),
+                video?.isBGRA ?? false || webTexture != nil || env != nil ? 1 : 0),
             p5: SIMD4(
                 (passthrough?.gotFrame ?? false) ? 1 : 0,
                 (passthrough?.fovDeg ?? 150) * .pi / 180,
                 passthrough?.brightness ?? 1.6,
                 Float(passthrough?.source.rawValue ?? 0)),
-            p6: SIMD4(passthrough?.convergence ?? 0, env != nil ? 0 : config.depth,
+            p6: SIMD4(passthrough?.convergence ?? 0, env != nil || page ? 0 : config.depth,
                       sphereMip ? 1 : 0, cubicLuma ? 1 : 0),
             p7: flatScreenParams(flat),
-            p8: subtitle.params)
+            p8: subtitle.params,
+            p9: page ? SIMD4(1, web!.cursorUV.x, web!.cursorUV.y, 0) : .zero)
 
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBytes(&uni, length: MemoryLayout<Uniforms>.stride, index: 0)
@@ -2059,6 +2114,11 @@ final class PlayerView: MTKView {
 
     override func keyDown(with event: NSEvent) {
         guard let r = renderer else { return }
+        // Out of a web page's video first; quitting is another press
+        if event.keyCode == 53, r.video == nil, r.web?.state == .watching {
+            r.stopVideo()
+            return
+        }
         switch event.keyCode {
         case 12, 53: // Q, Esc
             print("[player] quit")
@@ -2073,7 +2133,7 @@ final class PlayerView: MTKView {
         case 5: // G
             cycleStereo()
         case 0: // A — back to the automatic picture settings
-            if r.video != nil {
+            if r.playing != nil {
                 r.resetPicture()
             }
         case 9: // V
@@ -2100,7 +2160,7 @@ final class PlayerView: MTKView {
                 pt.convergence = max(-0.15, min(0.15, pt.convergence + delta))
                 r.overlay?.showOSD(String(format: "Convergence: %+.3f", pt.convergence))
                 print(String(format: "[passthrough] convergence: %+.3f", pt.convergence))
-            } else if r.video != nil, r.config.stereo != .mono {
+            } else if r.playing != nil, r.config.stereo != .mono {
                 r.config.depth = max(-0.1, min(0.1, r.config.depth + delta))
                 r.overlay?.showOSD(String(format: "Depth: %+.3f", r.config.depth))
                 print(String(format: "[player] stereo depth: %+.3f", r.config.depth))
@@ -2165,7 +2225,7 @@ final class PlayerView: MTKView {
             print("[passthrough] camera FOV: \(Int(pt.fovDeg))°")
             return
         }
-        if r.video != nil, r.config.projection == .flat {
+        if r.playing != nil, r.config.projection == .flat {
             r.changeScreenSize(by: delta)
             return
         }
@@ -2178,7 +2238,13 @@ final class PlayerView: MTKView {
     }
 
     private func changeVolume(by delta: Float) {
-        guard let video = renderer?.video else { return }
+        guard let video = renderer?.video else {
+            if let r = renderer, let web = r.web, r.playing != nil {
+                let volume = web.changeVolume(by: Double(delta))
+                r.overlay?.showOSD("Volume \(Int((volume * 100).rounded()))%")
+            }
+            return
+        }
 
         // First adjust the headset's USB audio hardware volume, if present
         if let current = video.deviceVolume() {
@@ -2201,25 +2267,18 @@ final class PlayerView: MTKView {
         print("[player] player volume: \(percent)%")
     }
 
-    // Adds up from the target of a seek still in flight, so a burst of key
-    // presses isn't computed from the stale position
     private func seek(by seconds: Double) {
-        guard let v = renderer?.video else { return }
-        var t = (v.pendingSeek ?? v.player.currentTime()).seconds + seconds
-        if let item = v.player.currentItem, item.duration.isNumeric {
-            t = min(t, item.duration.seconds)
-        }
-        v.seek(to: CMTime(seconds: max(0, t), preferredTimescale: 600))
+        renderer?.playing?.seek(bySeconds: seconds)
     }
 
     private func togglePause() {
-        guard let r = renderer, let p = r.video?.player else { return }
-        if p.rate == 0 {
-            p.rate = r.playbackRate
+        guard let r = renderer, let playing = r.playing else { return }
+        if playing.isPaused {
+            playing.play(rate: r.playbackRate)
         } else {
-            p.pause()
+            playing.pause()
         }
-        print("[player] \(p.rate == 0 ? "pause" : "play")")
+        print("[player] \(playing.isPaused ? "pause" : "play")")
     }
 
     private func cycleProjection() {
@@ -2254,6 +2313,10 @@ final class PlayerView: MTKView {
         // adds inertial "coasting" after fingers lift — that would fling the
         // list dozens of rows, so the momentum phase is skipped and deltas
         // accumulate up to a whole row
+        if let web = renderer?.web, web.hasPointer {
+            web.scroll(event)
+            return
+        }
         if event.momentumPhase != [] {
             return
         }
@@ -2261,7 +2324,7 @@ final class PlayerView: MTKView {
         scrollAccum += event.scrollingDeltaY / (event.hasPreciseScrollingDeltas ? 28 : 1)
         while abs(scrollAccum) >= 1 {
             // Over a film on the flat screen the wheel moves it closer or away
-            if let r = renderer, r.video != nil, r.config.projection == .flat, r.overlay?.showsList != true {
+            if let r = renderer, r.playing != nil, r.config.projection == .flat, r.overlay?.showsList != true {
                 r.changeScreenSize(by: scrollAccum > 0 ? 3 : -3)
             } else {
                 renderer?.overlay?.scrollPicker(rows: scrollAccum > 0 ? -1 : 1)
@@ -2272,6 +2335,10 @@ final class PlayerView: MTKView {
 
     override func mouseDown(with event: NSEvent) {
         guard let r = renderer, let overlay = r.overlay else { return }
+        if let web = r.web, web.hasPointer {
+            web.mouseDown()
+            return
+        }
         guard overlay.active else {
             overlay.markActivity()
             return
@@ -2283,6 +2350,7 @@ final class PlayerView: MTKView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if renderer?.web?.mouseUp() == true { return }
         guard let overlay = renderer?.overlay else { return }
         if let action = overlay.mouseUp() {
             perform(uiAction: action)
@@ -2306,10 +2374,9 @@ final class PlayerView: MTKView {
         case .cycleProjection: cycleProjection()
         case .cycleStereo: cycleStereo()
         case .seekFraction(let f):
-            guard let v = r.video, let item = v.player.currentItem,
-                  item.duration.isNumeric else { break }
-            v.seek(to: CMTime(seconds: item.duration.seconds * f, preferredTimescale: 600))
-            print("[player] seek to \(Int(item.duration.seconds * f)) s")
+            guard let playing = r.playing, let length = playing.length else { break }
+            playing.seek(toSeconds: length * f)
+            print("[player] seek to \(Int(length * f)) s")
         }
     }
 }
@@ -2371,6 +2438,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // or prepared for an earlier choice is dropped
     private var openGeneration = 0
 
+    // `--web <address>`, and what to do there (automated checks)
+    var startWeb: String?
+    var webScript: String?
+
     init(videoURL: URL?, site: URL? = nil, playFirst: Bool = false) {
         self.videoURL = videoURL
         startSite = site
@@ -2398,6 +2469,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UserDefaults.standard.removeObject(forKey: "fileFormats")
             UserDefaults.standard.set(true, forKey: "formatsCleared")
         }
+
+        HeadsetAudio.giveBackOutput()
 
         // USB tracking
         var calibration = [Float](repeating: 0, count: 8)
@@ -2441,6 +2514,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onOpenSiteVideo = { [weak self] site, video in
             self?.open(video, from: site)
         }
+        overlay.onOpenWeb = { [weak self] in self?.openWeb(nil) }
         overlay.onWindowLevelRequest = { [weak self] onTop in
             onTop ? self?.hideAccessHelper() : self?.showAccessHelper()
         }
@@ -2506,6 +2580,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             // Dialogs on the monitor and menu shortcuts get their keys as usual
             if NSApp.modalWindow != nil || event.modifierFlags.contains(.command) { return event }
+            // So does a web page: in the headset always, on the monitor in its own window
+            if let web = view.renderer?.web, web.ownsKeys(event) { return web.takeKey(event) ? nil : event }
             if view.renderer?.overlay?.typeKey(event) == true { return nil }
             view.keyDown(with: event)
             return nil
@@ -2581,7 +2657,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // No file — open the picker in the headset right away
-        if let site = startSite {
+        if let web = startWeb {
+            openWeb(WebAddress.destination(for: web))
+            if let script = webScript { renderer.web?.perform(script: script) }
+        } else if let site = startSite {
             overlay.openSites(at: site)
             if playFirst {
                 overlay.playFirstWhenListed()
@@ -2760,6 +2839,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSButton(title: title, target: self, action: action)
         }
         let actions = NSStackView(views: [
+            push("Web browser", #selector(openWebOnMonitor)),
             push("Open video…", #selector(openFileOnMonitor)),
             push("Add site…", #selector(addSite)),
             push("Remove site…", #selector(removeSite)),
@@ -2815,6 +2895,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             set("pos", "\(pos) / \(dur) · \(v.player.rate == 0 ? "paused" : "playing")")
             set("vol", v.deviceVolume().map { "\(Int($0 * 100))% (headset)" }
                 ?? "\(Int(v.player.volume * 100))%")
+        } else if let web = r.web {
+            set("file", web.title.isEmpty ? "web browser" : web.title)
+            set("pos", web.video == nil ? "—" : "\(Self.timeText(web.position)) / "
+                + "\(web.length.map(Self.timeText) ?? "--:--") · \(web.isPaused ? "paused" : "playing")")
+            set("vol", web.video.map { "\(Int($0.volume * 100))%" } ?? "—")
         } else {
             set("file", "not open")
             set("pos", "—")
@@ -3024,6 +3109,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // MARK: - Web browser
+
+    // nil — its start page (or the page it is on, if it is open already)
+    func openWeb(_ url: URL?) {
+        guard let renderer else { return }
+        openGeneration += 1 // drops a video still being fetched
+        cancelRemux()
+        if let web = renderer.web {
+            url == nil ? web.comeForward() : web.open(url)
+            return
+        }
+        if let video = renderer.video {
+            video.savePosition()
+            video.stop()
+            renderer.video = nil
+        }
+        let monitor = NSScreen.screens.first { !$0.localizedName.localizedCaseInsensitiveContains("PS VR2") }
+        let web = WebBrowser(device: renderer.device, queue: renderer.queue, screen: monitor)
+        web.onMessage = { [weak renderer] text, seconds in renderer?.overlay?.showOSD(text, duration: seconds) }
+        web.onScreenSize = { [weak renderer] in renderer?.changePageSize(by: $0) }
+        web.onWatch = { [weak renderer] in renderer?.webVideoShown() }
+        web.onClosed = { [weak renderer, weak web] in
+            guard let renderer, renderer.web === web else { return }
+            renderer.web = nil
+            renderer.overlay?.webClosed()
+        }
+        renderer.web = web
+        renderer.overlay?.webOpened()
+        web.open(url)
+        web.setInHeadset(renderer.overlay?.isWorn ?? true)
+    }
+
+    @objc private func openWebOnMonitor() { openWeb(nil) }
+
     // MARK: - Sites, managed on the monitor
 
     @objc private func addSite() {
@@ -3046,7 +3165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         SiteStore().add(url)
         print("[sites] added \(url)")
-        if renderer?.video == nil {
+        if renderer?.video == nil, renderer?.web == nil {
             renderer?.overlay?.openSites(at: url)
         }
     }
@@ -3099,7 +3218,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         add("VR Player", [NSMenuItem(title: "Quit VR Player", action: #selector(NSApplication.terminate(_:)),
                                      keyEquivalent: "q")])
-        add("File", [own("Open Video…", #selector(openFileOnMonitor), "o"),
+        add("File", [own("Web Browser", #selector(openWebOnMonitor), "b"),
+                     own("Open Video…", #selector(openFileOnMonitor), "o"),
                      own("Add Site…", #selector(addSite), "n"),
                      own("Remove Site…", #selector(removeSite), "")])
         add("Edit", [NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"),
@@ -3114,6 +3234,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let renderer else { return }
         hev1Candidate = nil
         cancelRemux()
+        if let web = renderer.web {
+            renderer.web = nil // before close: the list isn't wanted back
+            web.close()
+        }
         renderer.video?.stop()
         let vs = VideoSource(source: source, device: renderer.device, asset: asset, loader: loader)
         vs.onUnsupported = { [weak renderer] message in
@@ -3277,6 +3401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         remuxer?.cancel(wait: true)
+        renderer?.web?.close()
         renderer?.video?.savePosition()
         renderer?.overlay?.hide()
         if let link = cvLink {
@@ -3311,12 +3436,17 @@ if isatty(STDOUT_FILENO) == 0 {
 
 let args = CommandLine.arguments
 // With no argument, the file is chosen via the in-headset panel after launch
-let siteArgument = args.firstIndex(of: "--site").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
 let url: URL? = args.count > 1 && !args[1].hasPrefix("-") ? URL(fileURLWithPath: args[1]) : nil
+
+func argument(after name: String) -> String? {
+    args.firstIndex(of: name).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+}
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
-let delegate = AppDelegate(videoURL: url, site: siteArgument.flatMap(SiteAddress.listURL),
+let delegate = AppDelegate(videoURL: url, site: argument(after: "--site").flatMap(SiteAddress.listURL),
                            playFirst: args.contains("--play-first"))
+delegate.startWeb = argument(after: "--web")
+delegate.webScript = argument(after: "--web-do")
 app.delegate = delegate
 app.run()

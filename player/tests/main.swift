@@ -247,5 +247,44 @@ store["/v/a.mp4"] = nil
 check(store["/v/a.mp4"] == nil && store["/old.mp4"] == 5, "removal")
 UserDefaults.standard.removePersistentDomain(forName: suite)
 
+// MARK: - Web browser
+
+func go(_ raw: String) -> String? { WebAddress.destination(for: raw)?.absoluteString }
+check(go("deovr.com") == "https://deovr.com" && go(" youtube.com/feed/you ") == "https://youtube.com/feed/you", "a bare name")
+check(go("https://a.com/b?c=d") == "https://a.com/b?c=d" && go("http://a.com") == "http://a.com", "a full address is kept")
+check(go("a.com/go?to=https://b.com") == "https://a.com/go?to=https://b.com", "an address inside an address")
+check(go("192.168.1.5:9999/x") == "http://192.168.1.5:9999/x" && go("nas:9999") == "http://nas:9999"
+      && go("localhost:80") == "http://localhost:80", "home servers")
+check(go("vr180 reef dive") == "https://duckduckgo.com/?q=vr180%20reef%20dive", "words are searched for")
+check(go("3.14")?.hasPrefix("https://duckduckgo.com") == true && go("youtube")?.hasPrefix("https://duckduckgo.com") == true,
+      "a number or a single word too")
+check(go("") == nil && go("file:///etc/passwd") == nil && go("javascript://x") == nil && go("https://") == nil, "not for a browser")
+
+func key(_ raw: String) -> String { WebAddress.key(for: URL(string: raw)!) }
+check(key("https://www.youtube.com/watch?v=abc&t=30s&list=X") == key("https://m.youtube.com/watch?list=Y&v=abc")
+      && key("https://www.youtube.com/watch?v=abc") != key("https://www.youtube.com/watch?v=abd"), "one key per YouTube video")
+check(key("https://deovr.com/reef?utm_source=x#top") == "web:deovr.com/reef", "key without tracking")
+check(key("https://a.com/p?id=1&b=2") == key("https://a.com/p?b=2&id=1") && key("https://a.com/p?id=1") != key("https://a.com/p?id=2"),
+      "key keeps what names the video")
+
+func video(_ width: Int, _ height: Int, _ more: [String: Any] = [:]) -> PageVideo {
+    PageVideo(more.merging(["id": 1, "width": width, "height": height]) { a, _ in a })!
+}
+check(PageVideo(["id": 0]) == nil && PageVideo([:]) == nil && PageVideo(["id": Double.nan]) == nil, "no video")
+let odd = video(-5, 10, ["time": Double.infinity, "length": "x", "volume": 7, "paused": false])
+check(odd.width == 0 && odd.time == 0 && odd.length == 0 && odd.volume == 1 && !odd.paused, "nonsense from a page is ignored")
+
+func format(_ title: String, _ v: PageVideo) -> String { WebFormat.formatName(title: title, video: v) }
+check(format("Tour", video(3840, 2160, ["shape": "MESH"])) == "360_EAC_MONO", "YouTube 360")
+check(format("Tour", video(2880, 2160, ["shape": "MESH"])) == "360_EAC_SBS"
+      && format("Tour", video(3840, 2160, ["shape": "MESH", "eyes": "STEREO_LAYOUT_LEFT_RIGHT"])) == "360_EAC_SBS", "YouTube 360 in 3D")
+check(format("Dive", video(3840, 1920, ["shape": "MESH", "half": true])) == "180_SBS"
+      && format("Dive", video(1920, 1080, ["shape": "MESH", "half": true])) == "180_MONO", "YouTube 180")
+check(format("My 360 no-scope", video(1920, 1080, ["shape": "RECTANGULAR"])) == "FLATSCREEN_MONO", "a number in a title isn't a format")
+check(format("Film 3D HSBS", video(1920, 1080, ["shape": "RECTANGULAR"])) == "FLATSCREEN_SBS"
+      && format("Film (Top/Bottom)", video(1920, 1080)) == "FLATSCREEN_TB", "3D films by title")
+check(format("Reef dive", video(4096, 2048)) == "REEF_DIVE_" && format("Reef 360 mono", video(4096, 2048)).contains("360_MONO")
+      && format("Reef", video(4096, 4096)) == "360_TB", "other sites")
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

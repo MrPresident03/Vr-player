@@ -178,7 +178,7 @@ enum SiteError: Error, Equatable {
         switch self {
         case .unreachable(let why): return why
         case .refused(401), .refused(403): return "The site refused — it may need a login"
-        case .refused(404), .refused(410): return "This site doesn't offer its videos to other players"
+        case .refused(404), .refused(410): return "This site doesn't offer its list. Open it under Web"
         case .refused(let code): return "The site answered with error \(code)"
         case .needsLogin: return "This site needs a login"
         case .notAList: return "This site has no video list this player can read"

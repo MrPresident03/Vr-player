@@ -38,6 +38,7 @@ final class UIOverlay {
         case pickerEntry(Int)
         case pickerUp, pickerDown, pickerCancel, pickerDrives
         case showSites
+        case showWeb
         case site(Int) // element of SiteView
         case stopVideo // close the file and return to the list
         case timeline
@@ -78,6 +79,7 @@ final class UIOverlay {
     weak var renderer: Renderer?
     var onOpenFile: ((URL) -> Void)?
     var onOpenSiteVideo: ((URL, SiteVideo) -> Void)? // site, video
+    var onOpenWeb: (() -> Void)?
     // true — window on top of everything (normal mode), false — lower it
     // so the system access dialog doesn't end up under our window
     var onWindowLevelRequest: ((Bool) -> Void)?
@@ -105,6 +107,7 @@ final class UIOverlay {
             self?.showOSD("Opening…", duration: 2)
             self?.onOpenSiteVideo?(site, video)
         }
+        view.onWeb = { [weak self] in self?.onOpenWeb?() }
         view.onFiles = { [weak self] in
             self?.siteView.disappear()
             self?.openPicker()
@@ -153,6 +156,7 @@ final class UIOverlay {
     private var osdText: String?
     private var osdUntil = 0.0
     private var osdDirty = false
+    private var osdShown = false
 
     // Long-running status (MKV remux progress): shown whenever no transient
     // plate is up, so a passing notice can't wipe it
@@ -215,12 +219,14 @@ final class UIOverlay {
             Button(rect: rect(2, 0), label: { "+15 s" }, action: .ui(.seekFwd)),
             Button(rect: rect(3, 0), label: { "+30 s" }, action: .ui(.seekFwd30)),
             Button(rect: rect(0, 1), label: { [weak self] in
-                (self?.renderer?.video?.player.rate ?? 0) == 0 ? "▶ Play" : "❚❚ Pause"
+                (self?.renderer?.playing?.isPaused ?? true) ? "▶ Play" : "❚❚ Pause"
             }, action: .ui(.playPause)),
             Button(rect: rect(1, 1), label: { "Vol −" }, action: .ui(.volDown)),
             Button(rect: rect(2, 1), label: { "Vol +" }, action: .ui(.volUp)),
             Button(rect: rect(3, 1), label: { "Recenter" }, action: .ui(.recenter)),
-            Button(rect: rect(0, 2), label: { "⏹ Stop" }, action: .stopVideo),
+            Button(rect: rect(0, 2), label: { [weak self] in
+                self?.renderer?.web == nil ? "⏹ Stop" : "‹ Web page"
+            }, action: .stopVideo),
             Button(rect: rect(1, 2, span: 2), label: { [weak self] in
                 guard let cfg = self?.renderer?.config else { return "Format…" }
                 return "Format: \(cfg.projection.shortLabel) · \(cfg.stereo.shortLabel)"
@@ -313,10 +319,30 @@ final class UIOverlay {
 
     // "Cancel"/"Close": back to the controls, if there is a video to control
     private func closeList() {
-        if renderer?.video != nil {
+        if renderer?.playing != nil {
             showControls()
         }
     }
+
+    // MARK: Web browser
+
+    // The page has the headset's view and the mouse to itself; the panel comes
+    // back as the controls of a video watched in VR
+    func webOpened() {
+        hide()
+        showControls()
+    }
+
+    func webClosed() {
+        if pageHasMouse {
+            pageHasMouse = false
+            releaseMouse()
+        }
+        openBrowser()
+    }
+
+    private var pageHasMouse = false
+    var isWorn: Bool { hmdWorn }
 
     // Whichever list was used last
     func openBrowser() {
@@ -507,7 +533,8 @@ final class UIOverlay {
             ("▲", .pickerUp),
             ("▼", .pickerDown),
             ("💾 Drives", .pickerDrives),
-            ("🌐 Sites", .showSites),
+            ("Sites", .showSites),
+            ("🌐 Web", .showWeb),
             ("Cancel", .pickerCancel),
         ]
         let bw = (w - Double(bottom.count - 1) * gap) / Double(bottom.count)
@@ -560,6 +587,30 @@ final class UIOverlay {
         // While the right button is held, the mouse rotates the scene: don't
         // move the panel cursor and don't show the panel
         let rightHeld = NSEvent.pressedMouseButtons & 0x2 != 0
+
+        // A web page takes the mouse instead of the panel
+        if let web = renderer?.web, web.hasPointer {
+            hide()
+            if NSApp.isActive {
+                pageHasMouse = true
+                captureMouse()
+                if moved && !rightHeld { web.moveCursor(dx: Double(dx), dy: Double(dy)) }
+            } else if pageHasMouse {
+                pageHasMouse = false
+                releaseMouse()
+            }
+            if osdDirty || osdShown != osdActive {
+                osdDirty = false
+                osdShown = osdActive
+                redraw()
+            }
+            return
+        }
+        if pageHasMouse {
+            pageHasMouse = false
+            releaseMouse()
+        }
+
         // Any mouse button: while pressed and for half a second after,
         // movement doesn't wake the panel — a click always nudges the mouse
         if NSEvent.pressedMouseButtons != 0 {
@@ -614,7 +665,7 @@ final class UIOverlay {
         // Without an open video the hidden panel means an empty gray scene:
         // whoever puts on the headset won't guess to move the mouse, so keep
         // the file list on screen ourselves
-        if !active && hmdWorn && NSApp.isActive && renderer?.video == nil
+        if !active && hmdWorn && NSApp.isActive && renderer?.video == nil && renderer?.web == nil
             && renderer?.passthrough?.active != true {
             if mode != .picker && mode != .sites {
                 openBrowser()
@@ -672,6 +723,8 @@ final class UIOverlay {
         guard worn != hmdWorn else { return }
         hmdWorn = worn
         if !worn {
+            pageHasMouse = false
+            releaseMouse()
             hide() // hides the panel and releases the mouse
         } else if active {
             captureMouse()
@@ -754,7 +807,7 @@ final class UIOverlay {
             // Click outside buttons (or on the margin around the panel) hides
             // the panel. Without an open video keep the file list: behind it
             // is an empty scene
-            if renderer?.video != nil || (mode != .picker && mode != .sites) {
+            if renderer?.playing != nil || (mode != .picker && mode != .sites) {
                 hide()
             }
             return nil
@@ -791,6 +844,8 @@ final class UIOverlay {
             closeList()
         case .showSites:
             openSites()
+        case .showWeb:
+            onOpenWeb?()
         case .site(let i):
             siteView.click(i)
             redrawSoon()
@@ -875,11 +930,7 @@ final class UIOverlay {
 
     // MARK: - Drawing
 
-    private func durationSeconds() -> Double? {
-        guard let d = renderer?.video?.player.currentItem?.duration,
-              d.isNumeric, d.seconds > 0 else { return nil }
-        return d.seconds
-    }
+    private func durationSeconds() -> Double? { renderer?.playing?.length }
 
     // Fraction of the duration under the cursor (along the timeline track)
     private func timelineFraction() -> Double {
@@ -894,9 +945,9 @@ final class UIOverlay {
         CGRect(x: rect.minX + 18, y: rect.minY + 12, width: rect.width - 36, height: 12)
     }
 
-    private func timeString(_ t: CMTime) -> String {
-        guard t.isNumeric else { return "--:--" }
-        let s = Int(t.seconds.rounded())
+    private func timeString(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite else { return "--:--" }
+        let s = Int(seconds.rounded())
         return s >= 3600
             ? String(format: "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
             : String(format: "%d:%02d", s / 60, s % 60)
@@ -978,8 +1029,8 @@ final class UIOverlay {
         let topRect = CGRect(x: 24, y: Double(Self.texH) - 68, width: Double(Self.texW) - 48, height: 48)
         switch mode {
         case .controls:
-            if let player = renderer?.video?.player, let item = player.currentItem {
-                let progress = "\(timeString(player.currentTime()))  /  \(timeString(item.duration))"
+            if let playing = renderer?.playing {
+                let progress = "\(timeString(playing.position))  /  \(timeString(playing.length))"
                 drawText(progress, in: topRect, size: 36, color: NSColor(white: 0.92, alpha: 1))
             } else {
                 drawText("No file open", in: topRect, size: 30, color: NSColor(white: 0.7, alpha: 1))
@@ -1008,8 +1059,8 @@ final class UIOverlay {
         ctx.setFillColor(CGColor(red: 0.30, green: 0.32, blue: 0.38, alpha: 0.95))
         ctx.fillPath()
 
-        guard let dur = durationSeconds(), let player = renderer?.video?.player else { return }
-        let current = player.currentTime().seconds
+        guard let playing = renderer?.playing, let dur = playing.length else { return }
+        let current = playing.position
         let played = scrubbing
             ? scrubFraction
             : max(0, min(1, (current.isFinite ? current : 0) / dur))
@@ -1029,7 +1080,7 @@ final class UIOverlay {
         // Time plate at the cursor position (while dragging — at the grab point)
         if showPreview {
             let f = scrubbing ? scrubFraction : timelineFraction()
-            let text = timeString(CMTime(seconds: dur * f, preferredTimescale: 600))
+            let text = timeString(dur * f)
             let plateW = 150.0, plateH = 34.0
             let cx = min(max(track.minX + track.width * f, rect.minX + plateW / 2),
                          rect.maxX - plateW / 2)
@@ -1079,7 +1130,7 @@ final class UIOverlay {
 
         var info: [String] = []
         if let d = meta?.durationS, d.isFinite, d > 0 {
-            info.append(timeString(CMTime(seconds: d, preferredTimescale: 600)))
+            info.append(timeString(d))
         }
         if let dims = meta?.dims, dims.width > 0 {
             info.append("\(Int(dims.width))×\(Int(dims.height))")

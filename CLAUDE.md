@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-A lightweight PS VR2 video player for Apple Silicon Macs, forked from GAV PSVR2 Player (see README). The owner's priorities: plays local VR files and sites with an open video list, highly optimised, light, few features. Not in scope for now: Plex, games, a web browser, Mac windows.
+A lightweight PS VR2 video player for Apple Silicon Macs, forked from GAV PSVR2 Player (see README). The owner's priorities: plays local VR files, websites (DeoVR, YouTube) and sites with an open video list, highly optimised, light, few features. Not in scope for now: Plex, games, Mac windows.
 
 ## Commands
 
@@ -13,12 +13,12 @@ player/play [file]    # launch and follow the log
 
 - Every push to `main` runs `.github/workflows/build.yml`: checks, build, `ci/try.sh` (runs the app without a headset, against a clip and the stand-in site `ci/site.py`, printing its logs and, as base64 `PICTURE` lines, screenshots), then a release with `VR-Player.dmg`.
 - New Swift files must be added to `CORE` or `APP_SWIFT` in `player/Makefile`. Keep `CORE` free of AppKit and libusb.
-- `--site <address> [--play-first]` opens a site at launch (automated checks).
+- `--site <address> [--play-first]` opens a site at launch, `--web <address> --web-do "<steps>"` a page (automated checks; steps in `WebBrowser.perform(script:)`). `ci/try.sh web` runs only the web part. The checks use stand-in pages, never the real sites.
 - The app is ad-hoc signed, so macOS forgets its permissions after each update.
 
 ## Architecture
 
-Everything lives in `player/`; all Swift files are compiled together as one module with `cpsvr2.h` as the bridging header. A new Swift or C file must be added to the `psvr2player` rule in `player/Makefile` (both the dependency list and the `swiftc` command line).
+Everything lives in `player/`; all Swift files are compiled together as one module with `cpsvr2.h` as the bridging header. New Swift files go into `CORE` or `APP_SWIFT` in `player/Makefile`.
 
 ### C core (`cpsvr2.c`, `lut.c`)
 
@@ -66,6 +66,17 @@ One fullscreen-triangle pass. The Metal shader is an inline string (`shaderSourc
 - `streamloader.swift`: AVFoundation refuses `hev1`, so those streams are served through an `AVAssetResourceLoaderDelegate` that patches the 4-byte tag in flight. The delegate is held weakly — `VideoSource` retains it.
 - A stream that is still buffering must not trip the no-frames pixel-format fallback (`FrameWatchdog`).
 - Sites are added in dialogs on the monitor; while one is open, or ⌘ is held, keys go to AppKit instead of `PlayerView.keyDown`.
+
+### Web browser
+
+- `webview.swift` (`WebBrowser`): an ordinary window with `WKWebView`s, invisible (alpha 0) while the headset is worn and a normal window on the monitor when it is off (`setInHeadset`). `LayerPicture` draws the window's layers into a mipmapped BGRA texture with `CARenderer`: no screen capture, because any capture puts macOS's recording indicator on the headset's display and costs one or two refreshes of latency. The layer's `sublayerTransform` is changed for that, so the window looks wrong meanwhile. A renderer given its layer before the window is properly up stays empty: `update` starts it again.
+- WebKit draws video in another process, so it is missing from those layers. `agent.js` (user script in every frame, main world) paints playing videos into canvases in the page: in place (behind the `<video>`, so its controls stay visible) and, for "Watch in VR", one canvas over the page at the video's size. WebGL first; a 2D canvas for videos of another server that may not be read. Players that never put their `<video>` in the page are found by wrapping `play()`.
+- Watching: page size texture → texture of the video's size, and `Renderer` treats it like a BGRA frame with the usual projections. The old picture stays until the new one is drawn (`pending`).
+- `webpages.swift` (Foundation only, covered by the checks): addresses, per-video keys, parsing of the page's reports (untrusted), picture format → `PlaybackConfig.detect` name. YouTube's 360° is `Projection.cube` (equi-angular cube, `cube_uv` in the shader, checked against ffmpeg's `v360`).
+- Rules to keep: only shown pages are used. Never read or fetch a video's address, save a video, skip ads (an ad brings the page back until it is over), get around sign-in, payment or copy protection, or touch passwords.
+- `Renderer.playing` (`PlaybackControls`) is what panel, keys and the proximity sensor act on: our own `VideoSource` or the watched page video. `video` and `web` are never both set.
+- Web audio can only go to the Mac's default output: `HeadsetAudio.takeOverOutput` switches it while the browser is in the headset and `giveBackOutput` restores it (also at the next launch after a crash).
+- The user agent is WebKit's plus `Version/… Safari/… VRPlayer/1.0`.
 
 ### Windows and input
 
