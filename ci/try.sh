@@ -72,7 +72,7 @@ run web-cube 15 --web "$PAGE?hidden=1&src=http://127.0.0.1:8098/cube.mp4" --web-
 run web-ball 9 "$PWD/work/ball_360_mono.mp4"
 run web-start 8 --web ""
 # The headset comes off: the same page as a window on the monitor
-run web-monitor 10 --web "$PAGE?src=clip.mp4" --web-do "wait 5; off"
+run web-monitor 14 --web "$PAGE?src=clip.mp4" --web-do "wait 4; off; wait 2; on; wait 2; off; wait 1"
 run web-again 14 --web "$PAGE?src=clip.mp4" --web-do "wait 4; off; wait 2; on; wait 2; say; watch; wait 2; say"
 
 has() { # run, text
@@ -94,6 +94,11 @@ has web-back "\[check\] watching.*paused"
 has web-back "\[check\] page"
 has web-cube "watching in VR: 1920×1080, flat screen, mono"
 has web-cube "projection: 360° cube"
+# Not blank: the page's colours are on the screen (a blank window is all grey)
+if [[ web-monitor == "$ONLY"* ]]; then
+	ffmpeg -v error -i out/web-monitor.png -vf "crop=iw*0.5:ih*0.3:iw*0.05:ih*0.4,signalstats,metadata=print:key=lavfi.signalstats.SATAVG:file=-" -f null - \
+		| sed -n 's/.*SATAVG=//p' | awk '{ exit !($1 > 20) }' || { echo "web-monitor: the page is blank"; FAILED=1; }
+fi
 has web-again "\\[check\\] page.*2560×1544"
 has web-again "\\[check\\] watching.*4096×2048"
 [[ $FAILED == 0 ]] || exit 1

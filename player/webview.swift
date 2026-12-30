@@ -255,7 +255,7 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let window: WebWindow
-    private let host = NSView(frame: CGRect(origin: .zero, size: WebBrowser.size))
+    private var host = NSView(frame: CGRect(origin: .zero, size: WebBrowser.size))
     private let bar = WebBar(frame: CGRect(x: 0, y: WebBrowser.pageSize.height, width: WebBrowser.pageSize.width,
                                          height: WebBrowser.barHeight))
     private let configuration = WKWebViewConfiguration()
@@ -505,12 +505,27 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
             pending?.detach()
             current = nil
             pending = nil
-            if let layer = host.layer { LayerPicture.restore(layer) }
+            renewHost()
             HeadsetAudio.giveBackOutput()
         }
         bar.hovered = nil
         tellFrames("__vrplayer.mode(\(on))")
         updateBar()
+    }
+
+    // Once a renderer has had the window's layers, the window itself stays blank.
+    // Below a new parent view it shows them again
+    private func renewHost() {
+        host.layer.map(LayerPicture.restore)
+        let new = NSView(frame: host.frame)
+        new.wantsLayer = true
+        for view in host.subviews {
+            view.removeFromSuperview()
+            new.addSubview(view)
+        }
+        host = new
+        window.contentView = new
+        window.makeFirstResponder(page)
     }
 
     // MARK: The picture
