@@ -393,9 +393,9 @@ check(uneasy.late < 1.05 && uneasy.missed == 30 && uneasy.leftOut == 30 && uneas
       "after a missed refresh the queue is short again at once, and nothing more is lost \(uneasy)")
 let slower = display(usual: 2, seconds: 120, hiccups: [])
 check(slower.leftOut < 20 && slower.missed == slower.leftOut && slower.wrong < 100, "a display that is always later is not fought \(slower)")
-var other = FrameQueue(period: 1.0 / 120)
-other.period = 1.0 / 90
-check(abs(other.expected(named: 10, now: 9.99) - (10 + 1.0 / 90)) < 1e-9, "at another refresh rate")
+var at90 = FrameQueue(period: 1.0 / 120)
+at90.period = 1.0 / 90
+check(abs(at90.expected(named: 10, now: 9.99) - (10 + 1.0 / 90)) < 1e-9, "at another refresh rate")
 
 // MARK: - Where the head is
 
