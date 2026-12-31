@@ -149,3 +149,82 @@ enum WebFormat {
         wrapped && video.width > 0 && video.width < 2500
     }
 }
+
+// One line of text being typed: the address field in the headset
+struct TypedText: Equatable {
+    private(set) var text: String
+    // Characters before the place of typing
+    private(set) var place: Int
+    // As after the first click: whatever is typed replaces it all
+    private(set) var isAllSelected: Bool
+
+    static let limit = 4000
+
+    init(_ text: String) {
+        self.text = text
+        place = text.count
+        isAllSelected = !text.isEmpty
+    }
+
+    var before: String { String(text.prefix(place)) }
+
+    // Line breaks and the codes of function keys are not text
+    mutating func insert(_ raw: String) {
+        let new = String(String.UnicodeScalarView(raw.unicodeScalars.filter {
+            !($0.properties.generalCategory == .control || (0xF700...0xF8FF).contains($0.value))
+        }))
+        guard !new.isEmpty else { return }
+        clearSelected()
+        guard text.count + new.count <= Self.limit else { return }
+        let head = before + new
+        text = head + text.dropFirst(place)
+        place = head.count // an accent joins the letter before it
+    }
+
+    mutating func delete() {
+        if clearSelected() { return }
+        guard place > 0 else { return }
+        text = String(text.prefix(place - 1)) + text.dropFirst(place)
+        place -= 1
+    }
+
+    mutating func deleteForward() {
+        if clearSelected() { return }
+        text = before + text.dropFirst(place + 1)
+    }
+
+    mutating func put(at index: Int) {
+        isAllSelected = false
+        place = max(0, min(text.count, index))
+    }
+
+    // From a selection, to that end of it
+    mutating func move(by step: Int) {
+        put(at: isAllSelected ? (step < 0 ? 0 : text.count) : place + step)
+    }
+
+    mutating func selectAll() {
+        isAllSelected = !text.isEmpty
+        place = text.count
+    }
+
+    // The place nearest to x, given how wide a piece of text is
+    func index(at x: Double, width: (String) -> Double) -> Int {
+        var low = 0, high = text.count
+        while low < high {
+            let middle = (low + high) / 2
+            let left = width(String(text.prefix(middle))), right = width(String(text.prefix(middle + 1)))
+            if x > (left + right) / 2 { low = middle + 1 } else { high = middle }
+        }
+        return low
+    }
+
+    @discardableResult
+    private mutating func clearSelected() -> Bool {
+        guard isAllSelected else { return false }
+        text = ""
+        place = 0
+        isAllSelected = false
+        return true
+    }
+}

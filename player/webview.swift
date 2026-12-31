@@ -100,9 +100,28 @@ private final class LayerPicture {
 // MARK: - The bar above the page
 
 private final class WebBar: NSView, NSTextFieldDelegate {
-    enum Item: CaseIterable { case close, back, forward, reload, home, address, keyboard, smaller, larger, settings, watch }
+    enum Item: String, CaseIterable { case close, back, forward, reload, home, address, keyboard, smaller, larger, settings, watch }
 
+    // On the monitor the address is an ordinary text field. In the headset its
+    // editor must never open: from the moment it joins the window's layers, the
+    // renderer that draws them for the headset shows no change to the bar or the
+    // keyboard any more. There the bar shows the text and the typing itself
     let field = NSTextField()
+    var inHeadset = false {
+        didSet {
+            typed = nil
+            field.isHidden = inHeadset
+            needsDisplay = true
+        }
+    }
+    // The address while it is being typed in the headset
+    var typed: TypedText? { didSet { if typed != oldValue { needsDisplay = true } } }
+    var address = "" {
+        didSet {
+            if field.stringValue != address { field.stringValue = address }
+            if address != oldValue { needsDisplay = true }
+        }
+    }
     var onItem: ((Item) -> Void)?
     var onAddress: ((String) -> Void)?
     var progress = 1.0 { didSet { if progress != oldValue { needsDisplay = true } } }
@@ -153,20 +172,38 @@ private final class WebBar: NSView, NSTextFieldDelegate {
 
     required init?(coder: NSCoder) { nil }
 
+    // For the automated checks
+    func middle(of item: Item) -> CGPoint? { rects[item].map { CGPoint(x: $0.midX, y: $0.midY) } }
+
     func item(at point: CGPoint) -> Item? {
         rects.first { $0.value.contains(point) }?.key
     }
 
-    var isTyping: Bool { field.currentEditor() != nil }
+    var isTyping: Bool { typed != nil || field.currentEditor() != nil }
+
+    func startTyping() {
+        if inHeadset {
+            typed = TypedText(address)
+        } else {
+            if !isTyping { window?.makeFirstResponder(field) }
+            field.currentEditor()?.selectAll(nil)
+        }
+    }
 
     func click(at point: CGPoint) {
         guard let item = item(at: point) else { return }
+        let works = item == .address || enabled.contains(item)
+        print("[web] bar: \(item.rawValue)\(works ? "" : ", nothing to do")")
         if item == .address {
             // By hand rather than by passing the click on: a text field follows
             // the real mouse until it is released
-            if !isTyping { window?.makeFirstResponder(field) }
-            field.currentEditor()?.selectAll(nil)
-        } else if enabled.contains(item) {
+            if let now = typed {
+                let (area, scrolled) = textPlace
+                typed?.put(at: now.index(at: Double(point.x - area.minX) + scrolled, width: Self.width))
+            } else {
+                startTyping()
+            }
+        } else if works {
             onItem?(item)
         }
     }
@@ -182,14 +219,60 @@ private final class WebBar: NSView, NSTextFieldDelegate {
         return true
     }
 
+    // MARK: The address in the headset
+
+    private static let font = NSFont.systemFont(ofSize: 18)
+    private static func width(_ text: String) -> Double {
+        text.isEmpty ? 0 : Double(NSAttributedString(string: text, attributes: [.font: font]).size().width)
+    }
+
+    // Where the text goes, and how far a long one has moved to the left to keep
+    // the place of typing in view
+    private var textPlace: (area: CGRect, scrolled: Double) {
+        let area = field.frame
+        return (area, max(0, typed.map { Self.width($0.before) - Double(area.width) + 4 } ?? 0))
+    }
+
+    private func drawAddress() {
+        let (area, scrolled) = textPlace
+        let height = ceil(Self.font.ascender - Self.font.descender)
+        var line = CGRect(x: area.minX - scrolled, y: area.midY - height / 2, width: area.width, height: height)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        var text = typed?.text ?? address
+        var color = NSColor.white
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        area.insetBy(dx: -4, dy: -4).clip()
+        if let typed {
+            style.lineBreakMode = .byClipping
+            line.size.width = max(area.width, Self.width(text) + 20)
+            if typed.isAllSelected {
+                NSColor(red: 0.30, green: 0.38, blue: 0.85, alpha: 1).setFill()
+                CGRect(x: line.minX - 2, y: line.minY - 1, width: Self.width(text) + 4, height: height + 2).fill()
+            } else {
+                NSColor(red: 0.62, green: 0.68, blue: 1, alpha: 1).setFill()
+                CGRect(x: line.minX + Self.width(typed.before), y: line.minY - 1, width: 2.5, height: height + 2).fill()
+            }
+        }
+        if text.isEmpty {
+            text = field.placeholderString ?? ""
+            color = NSColor(white: 1, alpha: 0.45)
+            line.origin.x += typed == nil ? 0 : 7
+        }
+        NSAttributedString(string: text, attributes: [.font: Self.font, .foregroundColor: color, .paragraphStyle: style])
+            .draw(in: line)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        defer { if inHeadset { drawAddress() } }
         NSColor(white: 0.11, alpha: 1).setFill()
         bounds.fill()
         for (item, rect) in rects {
             let on = item == .address || enabled.contains(item)
             let fill: NSColor
             switch item {
-            case .address: fill = NSColor(white: 0.2, alpha: 1)
+            case .address: fill = NSColor(white: typed != nil ? 0.3 : hovered == item ? 0.26 : 0.2, alpha: 1)
             case .watch where on: fill = NSColor(red: 0.36, green: 0.42, blue: 0.95, alpha: 1)
             default: fill = NSColor(white: 0.17, alpha: 1)
             }
@@ -326,11 +409,7 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
         configuration.userContentController.add(MessagePort(self), contentWorld: .page, name: "vrplayer")
 
         bar.onItem = { [weak self] in self?.perform($0) }
-        bar.onAddress = { [weak self] text in
-            guard let self, let url = WebAddress.destination(for: text) else { return }
-            self.showKeyboard(false)
-            self.open(url)
-        }
+        bar.onAddress = { [weak self] in self?.go(to: $0) }
         addPage(configuration)
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .latencyCritical, .idleDisplaySleepDisabled], reason: "Browsing in the headset")
@@ -338,8 +417,22 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
 
     // MARK: Pages
 
+    // What was typed into the address field
+    private func go(to text: String) {
+        guard let url = WebAddress.destination(for: text) else { return }
+        open(url)
+    }
+
+    private func stopTyping() {
+        guard bar.typed != nil else { return }
+        bar.typed = nil
+        showKeyboard(false)
+        updateBar()
+    }
+
     // nil — the start page
     func open(_ url: URL?) {
+        stopTyping()
         window.makeFirstResponder(page)
         if let url {
             print("[web] opening \(SiteAddress.name(of: url))")
@@ -407,7 +500,8 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
             page.observe(\.canGoForward) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateBar() } },
             page.observe(\.estimatedProgress) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateBar() } },
         ]
-        if inHeadset { window.makeFirstResponder(page) }
+        // Not out of the hands of someone typing the next address
+        if inHeadset, !bar.isTyping { window.makeFirstResponder(page) }
         updateBar()
     }
 
@@ -421,13 +515,11 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
         if inHeadset, video != nil { enabled.insert(.watch) }
         bar.enabled = enabled
         bar.progress = page.isLoading ? page.estimatedProgress : 1
-        if !bar.isTyping {
-            let text = isOnStartPage ? "" : page.url?.absoluteString ?? ""
-            if bar.field.stringValue != text { bar.field.stringValue = text }
-        }
+        if !bar.isTyping { bar.address = isOnStartPage ? "" : page.url?.absoluteString ?? "" }
     }
 
     private func perform(_ item: WebBar.Item) {
+        if ![.keyboard, .smaller, .larger].contains(item) { stopTyping() }
         switch item {
         case .close: close()
         case .back: goBack()
@@ -460,7 +552,9 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
     // With ⌘
     private func shortcut(_ key: String) -> Bool {
         switch key {
-        case "l": window.makeFirstResponder(bar.field)
+        case "a" where bar.typed != nil: bar.typed?.selectAll()
+        case "v" where bar.typed != nil: bar.typed?.insert(NSPasteboard.general.string(forType: .string) ?? "")
+        case "l": bar.startTyping()
         case "r": page.reload()
         case "[": goBack()
         case "]": page.goForward()
@@ -508,6 +602,9 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
         // Taken off in the middle of a film: nothing to see on the monitor
         if !on, target == .watching { return }
         inHeadset = on
+        bar.inHeadset = on
+        // As sharp as the page, whatever the monitor's pixels
+        for view in [bar, keyboard] as [NSView] { view.layer?.contentsScale = on ? 2 : window.backingScaleFactor }
         window.alphaValue = on ? 0 : 1
         window.ignoresMouseEvents = on
         window.makeKeyAndOrderFront(nil)
@@ -893,6 +990,7 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
         let again = now - lastClick.time < NSEvent.doubleClickInterval
             && hypot(cursor.x - lastClick.at.x, cursor.y - lastClick.at.y) < 6
         lastClick = (now, cursor, again ? lastClick.count + 1 : 1)
+        stopTyping()
         window.makeFirstResponder(page)
         pressedPage = true
         mouseEvent(.leftMouseDown, clicks: lastClick.count).map(page.mouseDown(with:))
@@ -935,6 +1033,20 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
     }
 
     private func typeKey(_ key: WebKeyboard.Key) {
+        if bar.typed != nil {
+            switch key {
+            case .hide: showKeyboard(false)
+            case .text(let character): bar.typed?.insert(String(character))
+            case .space: bar.typed?.insert(" ")
+            case .word(let word): bar.typed?.insert(word)
+            case .delete: bar.typed?.delete()
+            case .left: bar.typed?.move(by: -1)
+            case .right: bar.typed?.move(by: 1)
+            case .enter: go(to: bar.typed?.text ?? "")
+            case .shift, .symbols: break
+            }
+            return
+        }
         switch key {
         case .hide: showKeyboard(false)
         case .text(let character): press(character)
@@ -978,6 +1090,10 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
             answer(event.keyCode != 53)
             return true
         }
+        if bar.typed != nil {
+            typeAddress(event)
+            return true
+        }
         guard event.window !== window || NSApp.keyWindow !== window else { return false }
         // Another of the player's windows had the keyboard
         window.makeKeyAndOrderFront(nil)
@@ -989,6 +1105,21 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
             window.sendEvent(own)
         }
         return true
+    }
+
+    // The real keyboard, while the address is typed in the headset
+    private func typeAddress(_ event: NSEvent) {
+        switch event.keyCode {
+        case 36, 76: go(to: bar.typed?.text ?? "")
+        case 53: stopTyping()
+        case 51: bar.typed?.delete()
+        case 117: bar.typed?.deleteForward()
+        case 123: bar.typed?.move(by: -1)
+        case 124: bar.typed?.move(by: 1)
+        case 115, 126: bar.typed?.put(at: 0)
+        case 119, 125: bar.typed?.put(at: Int.max)
+        default: bar.typed?.insert(event.characters ?? "")
+        }
     }
 
     // MARK: Questions from the page
@@ -1086,6 +1217,13 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
                 case "move": moveCursor(dx: (numbers.first ?? 0) - cursor.x, dy: (numbers.last ?? 0) - cursor.y)
                 case "click": mouseDown(); _ = mouseUp()
                 case "watch": watch()
+                case "bar": // one of the bar's items by name: the mouse goes there and clicks
+                    guard let item = words.last.flatMap(WebBar.Item.init), let at = bar.middle(of: item) else { break }
+                    let inWindow = bar.convert(at, to: nil)
+                    moveCursor(dx: inWindow.x - cursor.x, dy: Self.size.height - inWindow.y - cursor.y)
+                    if words.count > 2 { break } // "bar over home": only there
+                    mouseDown()
+                    _ = mouseUp()
                 case "tap": // keys on the headset's keyboard: letters, or its special keys by name
                     let special: [String: WebKeyboard.Key] = ["enter": .enter, "shift": .shift, "delete": .delete,
                                                               "hide": .hide, "space": .space, "symbols": .symbols]
@@ -1113,6 +1251,9 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
                         }
                     }
                 case "say":
+                    print("[check] address “\(bar.typed?.text ?? bar.address)”\(bar.typed == nil ? "" : " being typed")"
+                        + (keyboard.isHidden ? "" : ", keyboard"))
+                    print("[check] bar drawn at \(bar.layer?.contentsScale ?? 0)×, monitor \(window.backingScaleFactor)×")
                     print("[check] \(state) “\(title)” time \(String(format: "%.1f", position)) "
                         + "\(isPaused ? "paused" : "playing") picture \(texture?.width ?? 0)×\(texture?.height ?? 0)")
                 default: break

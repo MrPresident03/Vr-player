@@ -75,6 +75,11 @@ run web-ball 9 "$PWD/work/ball_360_mono.mp4"
 run web-start 8 --web ""
 # The keyboard for the mouse comes up with the text field; what is clicked on it lands there
 run web-keys 15 --web "$PAGE?src=clip.mp4" --web-do "wait 5; move 110 150; click; wait 1; tap h i space shift t o; wait 1; say"
+# The bar above the page: an address from either keyboard, and the buttons
+run bar-tap 16 --web "" --web-do "wait 4; bar address; wait 1; tap l o c a l; bar over home; wait 1; say"
+run bar-type 18 --web "$PAGE?src=clip.mp4" --web-do "wait 4; bar address; wait 1; type localhost:8099/web.html; key 36; wait 3; say; bar over reload; wait 1"
+run bar-go 20 --web "$PAGE?src=clip.mp4" --web-do "wait 4; bar home; wait 1; say; bar address; wait 1; tap l o c a l h o s t; bar larger; tap enter; wait 1; bar address; wait 1; type abc; key 123; key 51; wait 1; say"
+run bar-after 22 --web "$PAGE?src=clip.mp4" --web-do "wait 4; watch; wait 3; key 53; wait 2; bar address; wait 1; tap a b c; move 110 150; click; wait 1; tap x; wait 1; say"
 run web-settings 12 --web "$PAGE?src=clip.mp4" --web-do "wait 5; settings"
 # A film in a photographed place, with the screen where the photo has one, and the clock
 run place-film 12 "$PWD/work/film_1080p_30fps_stereo_abl.mp4" --place cinema_hall --places-from http://127.0.0.1:8099/
@@ -112,7 +117,18 @@ if [[ web-monitor =~ ^($ONLY) ]]; then
 	ffmpeg -v error -i out/web-monitor.png -vf "crop=iw*0.5:ih*0.3:iw*0.05:ih*0.4,signalstats,metadata=print:key=lavfi.signalstats.SATAVG:file=-" -f null - \
 		| sed -n 's/.*SATAVG=//p' | awk '{ exit !($1 > 20) }' || { echo "web-monitor: the page is blank"; FAILED=1; }
 fi
+# The keyboard is not only there but seen: its keys are lighter than the start page
+if [[ bar-tap =~ ^($ONLY) ]]; then
+	ffmpeg -v error -i out/bar-tap.png -vf "crop=iw*0.3:ih*0.06:iw*0.12:ih*0.69,format=gray,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-" -f null - \
+		| sed -n 's/.*YAVG=//p' | awk '{ print "bar-tap: brightness " $1; ok = $1 > 40 } END { exit !ok }' || { echo "bar-tap: the keyboard can't be seen"; FAILED=1; }
+fi
 has web-keys "typed hi To"
+has bar-tap "address “local” being typed, keyboard"
+has bar-type "address “http://localhost:8099/web.html”"
+has bar-go "address “”$"
+has bar-go "opening localhost"
+has bar-go "address “ac” being typed$"
+has bar-after "typed x”"
 has place-film "Cinema is here"
 has place-film "\\[room\\] Cinema, 4096×2048"
 has place-missing "can't fetch Lake pier: answer 404"

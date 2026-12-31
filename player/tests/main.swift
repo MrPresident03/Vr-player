@@ -318,5 +318,19 @@ check(types("a", 0, false) && types("A", 0, true) && types("@", 19, true) && Key
 check((KeyCodes.letters + KeyCodes.symbols).joined().allSatisfy { KeyCodes.key(for: $0) != nil },
       "every key on the keyboard types something")
 
+var typed = TypedText("https://example.com")
+typed.insert("d")
+typed.insert("eo")
+check(typed.text == "deo" && typed.place == 3, "typing replaces the selected address")
+typed.move(by: -1); typed.insert("\u{F702}\n"); typed.insert("v"); typed.delete(); typed.delete(); typed.deleteForward()
+check(typed.text == "d" && typed.before == "d", "typing in the middle")
+typed.insert("eovr.com"); typed.selectAll(); typed.move(by: -1); typed.insert("www.")
+check(typed.text == "www.deovr.com" && typed.place == 4, "the arrows leave the selection")
+check(typed.index(at: -5) { Double($0.count * 10) } == 0 && typed.index(at: 34) { Double($0.count * 10) } == 3
+      && typed.index(at: 36) { Double($0.count * 10) } == 4 && typed.index(at: 900) { Double($0.count * 10) } == 13,
+      "a click puts the place of typing between two letters")
+typed.selectAll(); typed.delete(); typed.delete(); typed.deleteForward()
+check(typed.text.isEmpty && !typed.isAllSelected && typed.place == 0, "an empty address")
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
