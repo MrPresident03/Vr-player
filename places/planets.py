@@ -38,7 +38,7 @@ def moon(out, d, pixel, az, el, across, sun, map_name, bright, spin=0.):
     return p
 
 
-def jupiter(d, pixel, az=0., el=24., across=62.):
+def jupiter(d, pixel, az=0., el=28., across=60.):
     sun = direction(az - 78, el + 16) - direction(az, el) * 1.25
     out, *dots = stars(d, pixel, seed=11, density=.8, milky=(100, 35), band=.8)
     m = sharpen(load('jupiter.jpg'), 24, .55)
@@ -117,7 +117,7 @@ def rings():
     return r, tau, np.clip(linear(np.clip(warm, 0, 1)), 0, 1)
 
 
-def saturn(d, pixel, az=0., el=27., across=37.):
+def saturn(d, pixel, az=0., el=31., across=37.):
     sun = direction(az + 58, el + 30) - direction(az, el) * .75
     out, *dots = stars(d, pixel, seed=23, density=.8, milky=(-80, 40), band=.8)
     m = sharpen(load('saturn.jpg'), 30, .5)

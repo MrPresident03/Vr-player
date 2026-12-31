@@ -445,8 +445,8 @@ def alps_ground(rings, spokes):
     c = [np.clip((y + 14000) / cell - .5, 0, n - 1).ravel(), np.clip((x + 20000) / cell - .5, 0, n - 1).ravel()]
     z = ndimage.map_coordinates(g, c, order=3, mode='nearest').reshape(x.shape) - SEAT
     # the great peaks: pyramids with three or four sharp edges
-    for az, dist, high, wide, arms, turn_, seed in ((-25, 7600, 3150, 1900, 3, .5, 1), (-47, 9800, 2700, 2300, 4, 1.1, 2), (7, 11800, 3000, 2300, 4, .2, 3),
-                                                   (30, 8300, 2500, 1900, 3, 1.9, 4), (52, 9200, 3050, 2200, 4, .8, 5), (-78, 9000, 2600, 2400, 3, .3, 6),
+    for az, dist, high, wide, arms, turn_, seed in ((-37, 7600, 3150, 1900, 3, .5, 1), (-57, 9800, 2700, 2300, 4, 1.1, 2), (7, 11800, 3000, 2300, 4, .2, 3),
+                                                   (37, 8300, 2650, 1900, 3, 1.9, 4), (60, 9200, 3050, 2200, 4, .8, 5), (-78, 9000, 2600, 2400, 3, .3, 6),
                                                    (83, 9500, 2500, 2400, 4, 1.4, 7), (-10, 15500, 2700, 2600, 3, 1., 8), (20, 17000, 2900, 2600, 4, .4, 9)):
         c = direction(az, 0) * dist
         dx, dy = x - c[0], y - c[1]
