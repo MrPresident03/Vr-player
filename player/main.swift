@@ -2814,10 +2814,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         renderer.room.onChange = { [weak renderer] in renderer?.overlay?.roomChanged() }
         renderer.room.onArrival = { [weak renderer] place in renderer?.settle(in: place) }
         if let check = checkZoom {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
-                renderer.zoom = check.percent / 100
-                renderer.changeZoom(steps: 0)
-                renderer.changeDepth(steps: check.depth)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak renderer] in
+                renderer?.zoom = check.percent / 100
+                renderer?.changeZoom(steps: 0)
+                renderer?.changeDepth(steps: check.depth)
             }
         }
         if let id = startPlace { renderer.room.choose(Place.named(id)) }
