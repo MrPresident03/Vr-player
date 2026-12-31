@@ -6,7 +6,7 @@ import sys
 import time
 import numpy as np
 
-EXPOSURE = {'moon': 1.05, 'jupiter': 1.1, 'saturn': 1.05, 'northern_lights': 7., 'alps': 3.}
+EXPOSURE = {'moon': 1.05, 'jupiter': 1.1, 'saturn': 1.05, 'northern_lights': 7., 'alps': 2.7}
 MARGIN = 24
 
 
@@ -91,7 +91,7 @@ def join(out, files):
             whole[k * h + at:k * h + at + e.shape[1]] = tone(e[k], EXPOSURE[place], at + k)
         at += e.shape[1]
     assert at == h, at
-    Image.fromarray(whole).save(out, quality=92, subsampling=1, optimize=True)
+    Image.fromarray(whole).save(out, quality=95, subsampling=0, optimize=True)
     print(out, whole.shape)
 
 

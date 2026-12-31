@@ -260,7 +260,7 @@ def render(name, d, pixel, project, wrap=True, **how):
             k = -o[2] / q[..., 2]
             R = np.hypot(o[0] + k * q[..., 0], o[1] + k * q[..., 1])
             free &= ~((k > 0) & (R > 1.45) & (R < 2.28))
-    splat(out, v[free], flux[free] * (.35 if name == 'moon' else .6), tint[free], project, wrap)
+    splat(out, v[free], flux[free] * (.5 if name == 'moon' else 1.1), tint[free], project, wrap)
     return out, sun
 
 

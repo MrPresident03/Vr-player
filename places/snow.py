@@ -146,7 +146,7 @@ def lake_material():
     return i.m
 
 
-def cabin(where, face, white, ground_z):
+def cabin(where, face, white, ground_z, bright=.26):
     """Round logs, small warm windows, a deep load of snow on the roof."""
     log = Mat('log')
     c = log.node('TexCoord', out=3)
@@ -178,7 +178,15 @@ def cabin(where, face, white, ground_z):
     pane = Mat('pane')
     u = pane.node('TexCoord', out=3)
     v = pane.noise(1.7, 3, .5, u)
-    pane.l.new(pane.node('Emission', {'Color': pane.mix(v, (1., .40, .11), (1., .66, .30)), 'Strength': pane.math('ADD', .35, pane.math('MULTIPLY', v, 1.5))}), pane.out.inputs[0])
+    xz = pane.node('SeparateXYZ', {0: u})
+    ax, up = pane.math('ABSOLUTE', xz.node.outputs[0]), xz.node.outputs[2]
+    # curtains to both sides, brighter towards the lamp within
+    hang = pane.ramp(pane.math('ADD', ax, pane.math('MULTIPLY', up, -.10)), .23, .25)
+    fold = pane.math('ADD', .62, pane.math('MULTIPLY', pane.math('SINE', pane.math('MULTIPLY', ax, 118.)), .30))
+    lamp = pane.math('ADD', .30, pane.math('MULTIPLY', pane.ramp(up, -.45, .35), .75))
+    room = pane.mix(pane.ramp(up, -.38, -.30), (.16, .055, .018), pane.mix(v, (1., .42, .13), (1., .60, .27)))
+    light = pane.mix(hang, room, pane.mix(fold, (.10, .010, .004), (.75, .16, .045)))
+    pane.l.new(pane.node('Emission', {'Color': light, 'Strength': pane.math('MULTIPLY', lamp, bright)}), pane.out.inputs[0])
     pane = pane.m
     for x, w, zc, h in ((-1.45, .96, 1.22, .96),):
         parts += [box((w, .02, h), (x, y0 + .05, zc), pane, 0, 0), box((w + .14, .06, .08), (x, y0 - .10, zc + h / 2 + .03), trim), box((w + .20, .12, .06), (x, y0 - .12, zc - h / 2 - .03), trim),
@@ -452,12 +460,13 @@ def alps_ground(rings, spokes):
         dx, dy = x - c[0], y - c[1]
         bend = 240. * land.fbm(x, y, 1700., 4, .5, 240 + seed)
         q, t = np.hypot(dx + bend, dy - bend), np.arctan2(dx + bend, dy - bend)
-        facet = 1 + .34 * np.abs(np.sin(arms / 2 * (t - turn_))) ** .7
-        horn = high * np.exp(-(q * facet / wide) ** .92)
+        facet = 1 + .42 * np.abs(np.sin(arms / 2 * (t - turn_))) ** .8
+        horn = high * np.exp(-(q * facet / wide) ** 1.04)
         flute = land.fbm(x + 31 * seed, y, 620., 7, .55, 250 + seed, 1, step)
-        z += horn * (1 + .13 * flute) * .92
+        z += horn * (1 + .075 * flute) * 1.02
+    z += 17. * land.fbm(x, y, 210., 6, .60, 271, 1, step) * smooth(3000, 6000, r)
     z -= 250.
-    z += (46. * land.fbm(x, y, 420., 7, .52, 211, 1, step) + 9. * land.fbm(x, y, 70., 5, .5, 212, 1, step)) * smooth(300, 2500, r)
+    z += (28. * land.fbm(x, y, 420., 7, .52, 211, 1, step) + 9. * land.fbm(x, y, 70., 5, .5, 212, 1, step)) * smooth(300, 2500, r)
     # the valley ahead is deep, whatever the rivers made of it
     wide = smooth(100, 62, np.abs(np.degrees(np.arctan2(x, y))))
     floor = -40 - .52 * np.clip(r - 130, 0, 2100) + 70 * land.fbm(x, y, 700., 5, .5, 261, 0, step)
@@ -520,15 +529,27 @@ def mountain_material():
     m = Mat('mountain')
     p = m.position
     rock = m.attr('rock')
-    n, n2 = m.noise(.011, 9, .62, p), m.noise(.0016, 8, .6, p)
     xyz = m.node('SeparateXYZ', {0: p})
-    bed = m.noise(1., 5, .6, m.node('CombineXYZ', {0: m.math('MULTIPLY', xyz.node.outputs[0], .0012), 1: m.math('MULTIPLY', xyz.node.outputs[1], .0012),
-                                                   2: m.math('MULTIPLY', xyz.node.outputs[2], .021)}))
-    stone = m.mix(m.math('ADD', m.math('MULTIPLY', n, .5), m.math('MULTIPLY', bed, .5)), (.050, .043, .040), (.20, .175, .155))
-    white = m.mix(n2, (.74, .77, .82), (.86, .87, .90))
-    k = m.ramp(m.math('ADD', rock, m.math('MULTIPLY', m.math('SUBTRACT', n, .5), 1.1)), .40, .60)
+    px, py, pz = (xyz.node.outputs[i] for i in range(3))
+    big, mid, fine = m.noise(.0021, 6, .6, p), m.noise(.013, 8, .68, p), m.noise(.075, 7, .72, p)
+    # beds of rock, tilted and broken: ledges where snow stays lying
+    tilt = m.math('ADD', pz, m.math('ADD', m.math('MULTIPLY', px, .10), m.math('MULTIPLY', py, -.06)))
+    tilt = m.math('ADD', tilt, m.math('MULTIPLY', mid, 130.))
+    beds = m.noise(1., 6, .74, m.node('CombineXYZ', {0: m.math('MULTIPLY', px, .0021), 1: m.math('MULTIPLY', py, .0021), 2: m.math('MULTIPLY', tilt, .030)}))
+    # gullies: streaks that run down
+    fall = m.noise(1., 6, .7, m.node('CombineXYZ', {0: m.math('MULTIPLY', px, .020), 1: m.math('MULTIPLY', py, .020), 2: m.math('MULTIPLY', pz, .0032)}))
+    tone = m.math('ADD', m.math('MULTIPLY', beds, .45), m.math('ADD', m.math('MULTIPLY', fine, .35), m.math('MULTIPLY', fall, .20)))
+    tone = m.ramp(tone, .36, .64)
+    stone = m.mix(tone, (.016, .016, .018), (.125, .112, .104))
+    stone = m.mix(m.ramp(big, .42, .66, 0, .45), stone, (.150, .108, .080))
+    white = m.mix(mid, (.72, .76, .83), (.87, .885, .91))
+    lie = m.math('ADD', rock, m.math('ADD', m.math('MULTIPLY', m.math('SUBTRACT', beds, .5), -1.5),
+                                     m.math('ADD', m.math('MULTIPLY', m.math('SUBTRACT', fall, .5), 1.3), m.math('MULTIPLY', m.math('SUBTRACT', fine, .5), .7))))
+    k = m.ramp(lie, .86, 1.04)
     base = m.mix(k, white, stone)
-    s = m.bsdf(base=base, rough=.85, spec=.1, normal=m.bump(n, 14., m.math('MULTIPLY', k, .7)))
+    rough = m.math('ADD', m.math('MULTIPLY', beds, 1.), m.math('ADD', m.math('MULTIPLY', fine, .55), m.math('MULTIPLY', fall, .6)))
+    bump = m.bump(rough, 26., m.math('ADD', .16, m.math('MULTIPLY', k, .84)))
+    s = m.bsdf(base=base, rough=.9, spec=.1, normal=bump)
     # air between here and there
     haze = m.math('SUBTRACT', 1., m.node('Math', {0: m.math('DIVIDE', m.far, -30000.)}, operation='EXPONENT'))
     air = m.node('Emission', {'Color': (.42, .50, .70), 'Strength': AIR * .62})
@@ -572,7 +593,10 @@ def build_alps(rings, spokes, dense=1.):
     dzr = np.gradient(z, axis=0) / np.maximum(np.gradient(r, axis=0), 1e-3)
     dza = (np.roll(z, -1, 1) - np.roll(z, 1, 1)) / (2 * r * 2 * np.pi / spokes)
     slope = np.hypot(dzr, dza)
-    rock = smooth(1.2, 2.2, slope) * smooth(500, 1500, r)
+    # ribs stand bare, hollows hold their snow
+    from scipy import ndimage
+    rel = (z - ndimage.uniform_filter(z, (9, 13), mode=('nearest', 'wrap'))) / np.maximum(r * 2 * np.pi / spokes * 6, 1)
+    rock = (smooth(.85, 1.9, slope) + .55 * np.clip(rel, -.9, .9)) * smooth(500, 1500, r)
     split = int(np.searchsorted(r[:, 0], 420.))
     white = trees.snow('snow')
     o = mesh('ground', x, y, z)
@@ -657,12 +681,12 @@ def build_alps(rings, spokes, dense=1.):
         V = [(q[0] + s, q[1] + e, q[2]) for q, w in zip(path, .045 + .006 * np.cos(t * 6.28)) for e, s in ((-w, 0), (w, 0), (w, .012), (-w, .012))]
         F = [(i * 4 + e, i * 4 + (e + 1) % 4, i * 4 + 4 + (e + 1) % 4, i * 4 + 4 + e) for i in range(39) for e in range(4)]
         add('ski', V, F, ski)
-    cabin((.4, -6.4), 0, white, .0)
+    cabin((.4, -6.4), 0, white, .0, .55)
 
 
 def alps_light(strength=1.):
     st.sky_light(evening(pano(1024)), .85 * strength)
-    st.sun(SUN, 3.4 * strength, (1., .50, .23), .6)
+    st.sun(SUN, 3.6 * strength, (1., .53, .27), .6)
 
 
 if __name__ == '__main__':
