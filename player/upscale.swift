@@ -281,8 +281,7 @@ final class AITest {
     // Real-ESRGAN's small general model (tools/upscale_model.py), 512 → 1024
     private final class Network {
         private let model: MLModel
-        private let compiled: URL
-        private var pool: CVPixelBufferPool?
+        private let pool: CVPixelBufferPool?
 
         // What has finished loading, and in which order
         private final class Ready: @unchecked Sendable {
@@ -298,23 +297,24 @@ final class AITest {
         // M6 the neural engine was not ready after three minutes. So the chips race,
         // and the plain processor joins in if none of them gets there
         init(_ checkStop: () throws -> Void) throws {
-            guard let package = Bundle.main.url(forResource: "Upscale", withExtension: "mlpackage") else {
+            // Compiled when the app was built, so that nothing is left to do here
+            guard let compiled = Bundle.main.url(forResource: "Upscale", withExtension: "mlmodelc") else {
                 throw Failure.failed("the network is missing")
             }
             let began = Date()
-            let compiled = try MLModel.compileModel(at: package)
-            self.compiled = compiled
-            print(String(format: "[ai] network prepared in %.1f s", Date().timeIntervalSince(began)))
+            print("[ai] loading the network")
+            var squares: CVPixelBufferPool?
             CVPixelBufferPoolCreate(nil, nil, [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                 kCVPixelBufferWidthKey as String: AITest.square,
                 kCVPixelBufferHeightKey as String: AITest.square,
                 kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]
-            ] as CFDictionary, &pool)
+            ] as CFDictionary, &squares)
+            pool = squares
 
             let ready = Ready()
             func race(_ name: String, _ units: MLComputeUnits) {
-                guard let picture = Self.square(from: pool) else { return ready.fail() }
+                guard let picture = Self.square(from: squares) else { return ready.fail() }
                 let one = Input(picture: picture)
                 // A thread of its own, as it may never come back
                 let thread = Thread {
@@ -347,7 +347,7 @@ final class AITest {
                 if ready.failed == started || waited > 240 { throw Failure.failed("the network does not load") }
                 usleep(100_000)
             }
-            guard let first = ready.first, let picture = Self.square(from: pool) else { throw Failure.failed("the network does not load") }
+            guard let first = ready.first, let picture = Self.square(from: squares) else { throw Failure.failed("the network does not load") }
             model = first.model
             let many = MLArrayBatchProvider(array: Array(repeating: Input(picture: picture), count: 4))
             let start = Date()
@@ -361,8 +361,6 @@ final class AITest {
             var featureNames: Set<String> { ["picture"] }
             func featureValue(for name: String) -> MLFeatureValue? { MLFeatureValue(pixelBuffer: picture) }
         }
-
-        deinit { try? FileManager.default.removeItem(at: compiled) }
 
         private static func square(from pool: CVPixelBufferPool?) -> CVPixelBuffer? {
             var buffer: CVPixelBuffer?

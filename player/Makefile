@@ -49,7 +49,7 @@ app: $(BIN) build/AppIcon.icns Info.plist environment.jpg agent.js Upscale.mlpac
 	plutil -replace CFBundleVersion -string "$(VERSION)" "$(APP)/Contents/Info.plist"
 	cp $(BIN) "$(APP)/Contents/MacOS/vrplayer"
 	cp environment.jpg agent.js build/AppIcon.icns ../LICENSE ../THIRD-PARTY.md "$(APP)/Contents/Resources/"
-	cp -R Upscale.mlpackage "$(APP)/Contents/Resources/"
+	xcrun coremlcompiler compile Upscale.mlpackage "$(APP)/Contents/Resources/"
 	cp $(LIBUSB)/lib/libusb-1.0.0.dylib "$(APP)/Contents/Frameworks/"
 	chmod u+w "$(APP)/Contents/Frameworks/libusb-1.0.0.dylib"
 	install_name_tool -id @rpath/libusb-1.0.0.dylib "$(APP)/Contents/Frameworks/libusb-1.0.0.dylib"
