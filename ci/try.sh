@@ -102,6 +102,7 @@ run zoom-depth 13 "$PWD/work/Zoom clip_180_SBS.mp4" --zoom 100 20
 run zoom-ball 13 "$PWD/work/ball_360_mono.mp4" --zoom 60 4
 run zoom-panel 8 "$PWD/work/Zoom clip_180_SBS.mp4" --panel screen "$PWD/out/shown-zoom.png"
 # macOS asking for access: the list takes long, the window about it comes and goes
+defaults write "$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")" lastBrowser files
 run slow-list 7 --slow-list 30 --monitor-window
 run slow-done 14 --slow-list 5 --monitor-window
 # The AI test of a small 180° video: a few frames, then the finished file by itself
