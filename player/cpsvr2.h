@@ -1,6 +1,8 @@
 /* PSVR2 C core: reading headset SLAM poses via libusb (protocol from the Monado driver). */
 #pragma once
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
