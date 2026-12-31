@@ -110,3 +110,11 @@ SOFTWARE.
 This project incorporates material from third-party projects;
 see THIRD-PARTY.md for their licenses.
 ```
+
+## Poly Haven
+
+https://polyhaven.com
+
+The photographs of places (`Place.all` in `player/places.swift`) are HDRIs by
+Poly Haven's artists, released into the public domain (CC0). They are not part
+of the app: it fetches one when it is first chosen.

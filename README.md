@@ -6,6 +6,7 @@ A small, fast VR video player for a PlayStation VR2 connected to an Apple Silico
 - Side-by-side and top-and-bottom 3D, picked up from the file name, the file itself or the site
 - A small web browser on a big screen; **Watch in VR** wraps the page's playing video around you
 - Video goes from the Mac's hardware decoder straight to the headset, with no screen capture in between
+- Photographed places to watch in (a cinema, a theatre, under the Milky Way…), lit by the film, and a clock
 - Mouse and keyboard control; remembers your place and picture settings for each video
 
 ## Install
@@ -22,6 +23,26 @@ Needs macOS 15 or later. The headset's USB cable needs a USB 3 port or adapter. 
 - Move the mouse to show the panel, click to choose. **Files** lists your videos, starting in Movies.
 - **Add site…** in the window on your monitor adds a site; it then appears under **Sites** in the headset. The site must publish an open list in the [DeoVR format](https://deovr.com/app/doc). deovr.com itself has closed its own: use the web browser for it.
 
+### Mouse
+
+While you wear the headset the mouse belongs to it. Take the headset off and it is back on the Mac.
+
+| Mouse | Watching | On a web page |
+|---|---|---|
+| Move | Shows the panel | Moves the pointer |
+| Click | Pause / play | Click |
+| Wheel | Screen size; in a 180°/360° video a step forward or back | Scrolls |
+| Right button + wheel (or Shift + wheel) | Screen nearer or farther | Screen nearer or farther |
+| Right button + move | Puts the screen anywhere; tilts a 180°/360° scene | Puts the screen anywhere |
+| Wheel pressed | Recentre | Recentre |
+| Side buttons | −15 s, +15 s | Back, forward |
+
+**Screen…** in the panel has sliders for all of it. Over a web page the panel is behind the gear.
+
+### Places and the clock
+
+**Place…** in the panel changes what is around the screen. The photographs are fetched the first time you choose them (5–50 MB each) and kept on the Mac. **Room light** dims them. The clock can sit above the screen, stay in view, or be off.
+
 ### Websites
 
 Click **🌐 Web** in the headset's panel. The mouse and keyboard then belong to the page; the wheel scrolls.
@@ -31,6 +52,7 @@ Click **🌐 Web** in the headset's panel. The mouse and keyboard then belong to
 3. **Esc** goes back to the page. **F** and **G** change the shape and 3D layout if the guess was wrong.
 
 - For a sharp picture, choose a high quality in the site's own player (on YouTube: the gear, 2160p or more).
+- Clicking a text field brings up a keyboard for the mouse; the keyboard button in the bar does too. The real keyboard always works.
 - To sign in, take the headset off: the page is then a normal window on your monitor. Google may refuse to sign in here; YouTube works without.
 - YouTube may send VR180 videos to browsers in 2D only. Copy-protected films (Netflix and the like) stay black.
 - While the browser is open in the headset, the Mac's sound output is the headset; it is switched back afterwards.
@@ -41,7 +63,7 @@ Click **🌐 Web** in the headset's panel. The mouse and keyboard then belong to
 | ← → | 15 seconds | G | 3D layout |
 | ↑ ↓ | Volume | R | Recentre |
 | 9 0 | Brightness | J | Subtitles |
-| Wheel, + − | Screen size (2D and 3D films) | A | Undo all picture changes |
+| + − | Screen size (2D and 3D films) | A | Undo all picture changes |
 | B | See the room | Esc | Quit |
 
 The log is `~/Library/Logs/VRPlayer.log`.
@@ -52,4 +74,4 @@ Every push to `main` builds and releases the app on GitHub. On a Mac: `brew inst
 
 ## Credits
 
-Based on [GAV PSVR2 Player](https://github.com/GAVProject/gav-psvr2-player-mac) by Andrey Gerasimov and [nguyenthanhson's version](https://github.com/nguyenthanhson/gav-psvr2-player-mac) of it (MIT). The headset protocol comes from Monado, and the way web pages are drawn without screen capture from [Halliday](https://github.com/ThiagoTelho/halliday) by Thiago Telho; see [THIRD-PARTY.md](THIRD-PARTY.md).
+Based on [GAV PSVR2 Player](https://github.com/GAVProject/gav-psvr2-player-mac) by Andrey Gerasimov and [nguyenthanhson's version](https://github.com/nguyenthanhson/gav-psvr2-player-mac) of it (MIT). The headset protocol comes from Monado, and the way web pages are drawn without screen capture from [Halliday](https://github.com/ThiagoTelho/halliday) by Thiago Telho; see [THIRD-PARTY.md](THIRD-PARTY.md). The photographs are from [Poly Haven](https://polyhaven.com) (CC0).

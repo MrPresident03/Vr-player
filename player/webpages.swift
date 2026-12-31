@@ -60,6 +60,7 @@ struct PageVideo: Equatable {
     var paused = true, ended = false
     var volume = 1.0
     var muted = false
+    var waiting = false // for data
     var locked = false // copy-protected: its picture can't be drawn
     // YouTube only
     var ad = false
@@ -83,6 +84,7 @@ struct PageVideo: Equatable {
         ended = flag("ended")
         volume = min(number("volume") ?? 1, 1)
         muted = flag("muted")
+        waiting = flag("waiting")
         locked = flag("locked")
         ad = flag("ad")
         shape = String((raw["shape"] as? String ?? "").prefix(80))

@@ -86,7 +86,7 @@
     const data = v ? {
       id: ids.get(v), width: v.videoWidth, height: v.videoHeight, time: v.currentTime,
       length: Number.isFinite(v.duration) ? v.duration : 0, paused: v.paused, ended: v.ended,
-      volume: v.volume, muted: v.muted, locked: !!v.mediaKeys, inPage: v.isConnected, ...youtube(),
+      volume: v.volume, muted: v.muted, waiting: !v.paused && !v.ended && v.readyState < 3, locked: !!v.mediaKeys, inPage: v.isConnected, ...youtube(),
     } : { id: 0 };
     const text = JSON.stringify(data);
     if (text === lastReport) return;
@@ -176,6 +176,11 @@
       } else {
         this.handle = requestAnimationFrame(this.step);
       }
+    }
+
+    again() {
+      if (this.video.cancelVideoFrameCallback) this.video.cancelVideoFrameCallback(this.handle);
+      this.step();
     }
 
     setUp() {
@@ -361,8 +366,46 @@
   // Dragging a link or picture would start a Mac drag that nobody can see
   addEventListener('dragstart', (event) => { if (inHeadset) event.preventDefault(); }, true);
 
+  // YouTube keeps a volume of its own and would put it back over ours
+  function setVolume(v, value) {
+    const player = onYouTube && document.getElementById('movie_player');
+    if (player?.setVolume && player.contains(v)) {
+      try {
+        player.unMute?.();
+        player.setVolume(Math.round(value * 100));
+        return;
+      } catch { /* do it by hand */ }
+    }
+    v.muted = false;
+    v.volume = value;
+  }
+
+  // MARK: Text fields
+
+  // Whether the page is being typed into: the headset has a keyboard for that
+  const plain = ['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit'];
+  function field() {
+    let e = document.activeElement;
+    while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement;
+    if (!e || e.readOnly || e.disabled) return null;
+    const typed = e instanceof HTMLTextAreaElement || e.isContentEditable
+      || (e instanceof HTMLInputElement && !plain.includes(e.type));
+    return typed ? e : null;
+  }
+  let typing = false;
+  const noteTyping = (again) => setTimeout(() => {
+    const now = !!field();
+    if (now !== typing || (now && again)) send('typing', { on: now });
+    typing = now;
+  }, 60);
+  addEventListener('focusin', () => noteTyping(false), true);
+  addEventListener('focusout', () => noteTyping(false), true);
+  // Clicked again after the keyboard was put away
+  addEventListener('click', () => noteTyping(true), true);
+
   // MARK: What the player asks for
 
+  let lent = null; // the body's own bottom padding while the keyboard is up
   const api = {
     mode(headset) {
       inHeadset = headset;
@@ -388,20 +431,54 @@
       if (!isTop) parent.postMessage({ __vrplayer: 'shrink' }, '*');
       updateInPlace();
     },
+    // The keyboard covers the page below this line: bring the field above it
+    reveal(free) {
+      const e = field();
+      if (!e) return;
+      const below = () => e.getBoundingClientRect().bottom - (free - 12);
+      if (below() <= 0) return;
+      // Room to scroll up even at the end of the page
+      if (document.body && lent === null) {
+        lent = document.body.style.paddingBottom;
+        document.body.style.paddingBottom = innerHeight - free + 'px';
+      }
+      scrollBy({ top: below() + free / 3, behavior: 'instant' });
+      if (below() > 0) e.scrollIntoView({ block: 'start', behavior: 'instant' });
+    },
+    settle() {
+      if (lent === null) return;
+      document.body.style.paddingBottom = lent;
+      lent = null;
+    },
     control(id, what, value) {
       const v = byId(id);
       if (!v) return;
       if (what === 'play') v.play().catch(() => {});
       else if (what === 'pause') v.pause();
       else if (what === 'seek') v.currentTime = Math.max(0, Math.min(value, Number.isFinite(v.duration) ? v.duration - 0.2 : value));
-      else if (what === 'volume') { v.muted = false; v.volume = Math.max(0, Math.min(1, value)); }
+      else if (what === 'volume') setVolume(v, Math.max(0, Math.min(1, value)));
       else if (what === 'rate') v.playbackRate = value;
       report();
     },
   };
   Object.defineProperty(window, '__vrplayer', { value: Object.freeze(api) });
 
-  setInterval(() => { updateInPlace(); report(); }, 250);
+  // A video that plays on while its picture stands still: the page (or macOS)
+  // dropped our place in the queue for its frames. Line up again
+  let seen = { painted: -1, time: 0, since: 0 };
+  function unstick() {
+    const v = watching?.video;
+    if (!v || v.paused || v.readyState < 3) { seen.painted = -1; return; }
+    const now = performance.now();
+    if (watching.painted !== seen.painted) { seen = { painted: watching.painted, time: v.currentTime, since: now }; return; }
+    if (now - seen.since > 1000 && v.currentTime > seen.time + 0.3) {
+      seen.since = now;
+      send('stuck');
+      watching.again();
+    }
+  }
+
+  setInterval(() => { updateInPlace(); unstick(); report(); }, 250);
   let counted = 0;
   setInterval(() => {
     if (!watching) { counted = 0; return; }

@@ -1,10 +1,13 @@
 // Floating control panel and file picker shown inside the headset.
 //
-// Appears on mouse movement (while the app is active): the real cursor is
-// captured (hidden and frozen over the headset window) and its deltas move a
-// virtual cursor over the panel. After 3 s of inactivity the panel hides and
-// the mouse is released. The panel is drawn with CoreGraphics into a texture;
-// the cursor is drawn in the shader.
+// Appears on mouse movement. As long as the headset is worn, the real cursor is
+// captured (hidden and frozen over the headset window, see updateMouse) and its
+// deltas move a virtual cursor over the panel. After 3 s of inactivity the panel
+// hides. The panel is drawn with CoreGraphics into a texture; the cursor is
+// drawn in the shader.
+//
+// Two pages of settings, "Screen…" and "Place…", with sliders; they also open
+// over a web page.
 //
 // File picker mode: scrollable list of folders and video files; opens
 // automatically when started without an argument, or via the "File…" button.
@@ -31,7 +34,7 @@ final class UIOverlay {
     static let marginU = 0.05
     static let marginV = 0.10
 
-    private enum PanelMode { case controls, picker, format, sites }
+    private enum PanelMode { case controls, picker, format, sites, screen, place }
 
     private enum ButtonAction {
         case ui(UIAction)
@@ -47,7 +50,12 @@ final class UIOverlay {
         case setProjection(Projection), setStereo(StereoLayout), setSpeed(Float)
         case toggleFlip, fovDown, fovUp
         case cycleSpeed
+        case slider(Slider)
+        case showScreen, showPlace, settingsDone, screenReset
+        case choosePlace(Place), setClock(ClockPlace)
     }
+
+    private enum Slider { case volume, size, distance, height, side, step, brightness, light }
 
     private struct Button {
         let rect: CGRect // CG texture coordinates (origin bottom-left)
@@ -152,6 +160,9 @@ final class UIOverlay {
     private var scrubbing = false
     private var scrubFraction = 0.0
 
+    // The slider being dragged
+    private var sliding: Slider?
+
     // Popup indicator (e.g. volume): shown even without the panel
     private var osdText: String?
     private var osdUntil = 0.0
@@ -162,7 +173,20 @@ final class UIOverlay {
     // plate is up, so a passing notice can't wipe it
     private var stickyText: String?
     private var transientActive: Bool { osdUntil > CACurrentMediaTime() }
-    private var osdActive: Bool { transientActive || stickyText != nil }
+    private var osdActive: Bool { transientActive || stickyText != nil || (paused && !active) }
+
+    // The lowest plate of all: the video stands still
+    private var paused = false
+    func showPause() {
+        guard !paused else { return }
+        paused = true
+        osdDirty = true
+    }
+    func clearPause() {
+        guard paused else { return }
+        paused = false
+        osdDirty = true
+    }
 
     // What the shader should show: the panel and/or the OSD plate
     var displayVisible: Bool { active || osdActive }
@@ -200,11 +224,11 @@ final class UIOverlay {
     // MARK: - Buttons: controls mode
 
     private func buildControlButtons() {
-        let colW = 232.0, rowH = 100.0, gap = 16.0
+        let colW = 232.0, rowH = 76.0, gap = 16.0
         let x0 = 24.0
         func rect(_ col: Int, _ row: Int, span: Int = 1) -> CGRect {
             // row 0 — top button row; rows are pinned to the panel bottom,
-            // with the timeline above them (CG y grows upward)
+            // with the volume and the timeline above them (CG y grows upward)
             let y = 20.0 + Double(2 - row) * (rowH + gap)
             return CGRect(
                 x: x0 + Double(col) * (colW + gap), y: y,
@@ -212,8 +236,10 @@ final class UIOverlay {
         }
 
         buttons = [
-            Button(rect: CGRect(x: x0, y: 366, width: Double(Self.texW) - 2 * x0, height: 64),
+            Button(rect: CGRect(x: x0, y: 372, width: Double(Self.texW) - 2 * x0, height: 64),
                    label: { "" }, action: .timeline),
+            Button(rect: CGRect(x: x0, y: 302, width: Double(Self.texW) - 2 * x0, height: 56),
+                   label: { "Volume" }, action: .slider(.volume)),
             Button(rect: rect(0, 0), label: { "−30 s" }, action: .ui(.seekBack30)),
             Button(rect: rect(1, 0), label: { "−15 s" }, action: .ui(.seekBack)),
             Button(rect: rect(2, 0), label: { "+15 s" }, action: .ui(.seekFwd)),
@@ -221,20 +247,197 @@ final class UIOverlay {
             Button(rect: rect(0, 1), label: { [weak self] in
                 (self?.renderer?.playing?.isPaused ?? true) ? "▶ Play" : "❚❚ Pause"
             }, action: .ui(.playPause)),
-            Button(rect: rect(1, 1), label: { "Vol −" }, action: .ui(.volDown)),
-            Button(rect: rect(2, 1), label: { "Vol +" }, action: .ui(.volUp)),
-            Button(rect: rect(3, 1), label: { "Recenter" }, action: .ui(.recenter)),
-            Button(rect: rect(0, 2), label: { [weak self] in
-                self?.renderer?.web == nil ? "⏹ Stop" : "‹ Web page"
-            }, action: .stopVideo),
-            Button(rect: rect(1, 2, span: 2), label: { [weak self] in
+            Button(rect: rect(1, 1), label: { "Recenter" }, action: .ui(.recenter)),
+            Button(rect: rect(2, 1, span: 2), label: { [weak self] in
                 guard let cfg = self?.renderer?.config else { return "Format…" }
                 return "Format: \(cfg.projection.shortLabel) · \(cfg.stereo.shortLabel)"
             }, action: .showFormat),
+            Button(rect: rect(0, 2), label: { [weak self] in
+                self?.renderer?.web == nil ? "⏹ Stop" : "‹ Web page"
+            }, action: .stopVideo),
+            Button(rect: rect(1, 2), label: { "Screen…" }, action: .showScreen),
+            Button(rect: rect(2, 2), label: { "Place…" }, action: .showPlace),
             Button(rect: rect(3, 2), label: { [weak self] in
                 String(format: "%g×", self?.renderer?.playbackRate ?? 1)
             }, action: .cycleSpeed),
         ]
+    }
+
+    // MARK: - Settings: "Screen…" and "Place…"
+
+    // Open over a web page, which gets the mouse back afterwards
+    private var settingsOverPage = false
+
+    // The web page, while the mouse is for it
+    var pageWithMouse: WebBrowser? {
+        guard let web = renderer?.web, web.hasPointer, !settingsOverPage else { return nil }
+        return web
+    }
+
+    // `--panel <page> <file>` (automated checks): a page of the panel, and its
+    // picture in a file
+    func showForCheck(_ page: String, to file: URL) {
+        switch page {
+        case "screen": mode = .screen; buildScreenButtons()
+        case "place": mode = .place; buildPlaceButtons()
+        case "format": mode = .format; buildFormatButtons()
+        default: mode = .controls; buildControlButtons()
+        }
+        show()
+        lastActivity = CACurrentMediaTime() + 60
+        guard let image = drawContext?.makeImage() else { return }
+        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file)
+    }
+
+    // The gear above a web page
+    func openSettings() {
+        settingsOverPage = true
+        mode = .screen
+        buildScreenButtons()
+        show()
+    }
+
+    private func closeSettings() {
+        if settingsOverPage {
+            hide()
+        } else if renderer?.playing != nil {
+            showControls()
+        } else {
+            openBrowser()
+        }
+    }
+
+    // A photograph arrived, or a bit more of it
+    func roomChanged() {
+        guard mode == .place else { return }
+        buildPlaceButtons()
+        redrawSoon()
+    }
+
+    private func rowOfSettings(_ i: Int) -> CGRect {
+        CGRect(x: 24, y: Double(Self.texH) - 80 - Double(i) * 68 - 58, width: Double(Self.texW) - 48, height: 58)
+    }
+
+    private func buildScreenButtons() {
+        let flat = renderer?.showsScreen ?? true
+        let sliders: [(String, Slider)] = flat
+            ? [("Size", .size), ("Distance", .distance), ("Up / down", .height), ("Left / right", .side)]
+            : [("Step forward", .step)]
+        buttons = (sliders + [("Brightness", .brightness)]).enumerated().map { i, row in
+            Button(rect: rowOfSettings(i), label: { row.0 }, action: .slider(row.1))
+        }
+        let w = 314.0
+        for (i, button) in [("Reset", ButtonAction.screenReset), ("Place…", .showPlace), ("Done", .settingsDone)].enumerated() {
+            buttons.append(Button(rect: CGRect(x: 24 + Double(i) * (w + 17), y: 14, width: w, height: 60),
+                                  label: { button.0 }, action: button.1))
+        }
+    }
+
+    private func buildPlaceButtons() {
+        guard let room = renderer?.room else { return }
+        let w = 184.0, h = 84.0
+        buttons = Place.all.enumerated().map { i, place in
+            let fetching = room.fetching.flatMap { $0.place == place ? $0.progress : nil }
+            let mark = fetching.map { " \(Int($0 * 100))%" } ?? (room.isHere(place) ? "" : " ↓")
+            return Button(rect: CGRect(x: 24 + Double(i % 5) * (w + 14), y: Double(Self.texH) - 80 - h - Double(i / 5) * (h + 12),
+                                       width: w, height: h),
+                          label: { place.name + mark }, action: .choosePlace(place), highlighted: place == room.wanted)
+        }
+        buttons.append(Button(rect: CGRect(x: 24, y: 176, width: Double(Self.texW) - 48, height: 58),
+                              label: { "Room light" }, action: .slider(.light)))
+        formatLabels = [({ "Clock" }, CGRect(x: 24, y: 96, width: 150, height: 62))]
+        for (i, clock) in ClockPlace.allCases.enumerated() {
+            buttons.append(Button(rect: CGRect(x: 180 + Double(i) * 277, y: 96, width: 266, height: 62),
+                                  label: { clock.label }, action: .setClock(clock), highlighted: room.clock == clock))
+        }
+        for (i, button) in [("Screen…", ButtonAction.showScreen), ("Done", .settingsDone)].enumerated() {
+            buttons.append(Button(rect: CGRect(x: 24 + Double(i) * 496, y: 14, width: 480, height: 60),
+                                  label: { button.0 }, action: button.1))
+        }
+    }
+
+    // MARK: Sliders
+
+    // The part of the row left of the track, and right of it
+    private static let sliderLabel = 230.0, sliderValue = 130.0
+
+    private func sliderTrack(_ rect: CGRect) -> CGRect {
+        CGRect(x: rect.minX + Self.sliderLabel, y: rect.midY - 6,
+               width: rect.width - Self.sliderLabel - Self.sliderValue, height: 12)
+    }
+
+    // Where its knob is (0…1), and what it reads
+    private func reading(_ slider: Slider) -> (Double, String) {
+        guard let r = renderer else { return (0, "") }
+        func part(_ value: Float, _ low: Float, _ high: Float) -> Double {
+            Double(max(0, min(1, (value - low) / (high - low))))
+        }
+        switch slider {
+        case .volume: return (Double(r.volume), "\(Int((r.volume * 100).rounded()))%")
+        case .size:
+            let size = r.web?.hasPointer == true ? r.pageWidthDeg : r.screenWidthDeg
+            return (part(size, 20, 130), "\(Int(size))°")
+        case .distance:
+            // Even steps in proportion: 1 to 15 m
+            return (Double(log(r.screenDistance) / log(ScreenGeometry.farthest)), String(format: "%.1f m", r.screenDistance))
+        case .height: return (part(r.screenPitch, -0.7, 1.4), "\(Int((r.screenPitch * 180 / .pi).rounded()))°")
+        case .side: return (part(-r.screenYaw, -1.6, 1.6), "\(Int((-r.screenYaw * 180 / .pi).rounded()))°")
+        case .step: return (part(r.stepForward, -0.5, 0.7), "\(Int((r.stepForward * 100).rounded()))%")
+        case .brightness: return (part(HeadsetBrightness.value, 0.1, 1), "\(Int((HeadsetBrightness.value * 100).rounded()))%")
+        case .light: return (part(r.room.brightness, 0, 2), "\(Int((r.room.brightness * 100).rounded()))%")
+        }
+    }
+
+    private func slide(_ slider: Slider) {
+        guard let r = renderer, let row = buttons.first(where: {
+            if case .slider(let own) = $0.action { return own == slider }
+            return false
+        }) else { return }
+        let track = sliderTrack(row.rect)
+        let part = Float(max(0, min(1, (cursorU * Double(Self.texW) - track.minX) / track.width)))
+        switch slider {
+        case .volume: r.setVolume((part * 50).rounded() / 50)
+        case .size:
+            let size = (20 + part * 110).rounded()
+            if r.web?.hasPointer == true { r.changePageSize(by: size - r.pageWidthDeg) } else { r.screenWidthDeg = size }
+        case .distance: r.screenDistance = powf(ScreenGeometry.farthest, part)
+        case .height: r.screenPitch = -0.7 + part * 2.1
+        case .side:
+            let side = -1.6 + part * 3.2
+            r.screenYaw = abs(side) < 0.04 ? 0 : -side // catches on the middle
+        case .step:
+            let step = -0.5 + part * 1.2
+            r.stepForward = abs(step) < 0.03 ? 0 : step
+        case .brightness:
+            let value = 0.1 + part * 0.9
+            if abs(value - HeadsetBrightness.value) >= 0.05 { _ = HeadsetBrightness.change(by: value - HeadsetBrightness.value) }
+        case .light: r.room.brightness = part * 2
+        }
+    }
+
+    private func drawSlider(_ ctx: CGContext, _ button: Button, _ slider: Slider, hovered: Bool) {
+        let rect = button.rect, track = sliderTrack(rect)
+        let (part, text) = reading(slider)
+        ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 14, cornerHeight: 14, transform: nil))
+        ctx.setFillColor(hovered ? CGColor(red: 0.18, green: 0.20, blue: 0.29, alpha: 0.95)
+                                 : CGColor(red: 0.13, green: 0.14, blue: 0.18, alpha: 0.95))
+        ctx.fillPath()
+        drawText(button.label(), in: CGRect(x: rect.minX, y: rect.minY, width: Self.sliderLabel, height: rect.height),
+                 size: 26, color: .white, centered: false)
+        ctx.addPath(CGPath(roundedRect: track, cornerWidth: 6, cornerHeight: 6, transform: nil))
+        ctx.setFillColor(CGColor(red: 0.30, green: 0.32, blue: 0.38, alpha: 1))
+        ctx.fillPath()
+        let x = track.minX + track.width * max(0, min(1, part))
+        if x > track.minX + 12 {
+            ctx.addPath(CGPath(roundedRect: CGRect(x: track.minX, y: track.minY, width: x - track.minX, height: track.height),
+                               cornerWidth: 6, cornerHeight: 6, transform: nil))
+            ctx.setFillColor(CGColor(red: 0.36, green: 0.42, blue: 0.95, alpha: 1))
+            ctx.fillPath()
+        }
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fillEllipse(in: CGRect(x: x - 14, y: track.midY - 14, width: 28, height: 28))
+        drawText(text, in: CGRect(x: rect.maxX - Self.sliderValue, y: rect.minY, width: Self.sliderValue, height: rect.height),
+                 size: 26, color: NSColor(white: 0.9, alpha: 1))
     }
 
     // MARK: - Buttons: "Format" submenu
@@ -334,14 +537,10 @@ final class UIOverlay {
     }
 
     func webClosed() {
-        if pageHasMouse {
-            pageHasMouse = false
-            releaseMouse()
-        }
+        settingsOverPage = false
         openBrowser()
     }
 
-    private var pageHasMouse = false
     var isWorn: Bool { hmdWorn }
 
     // Whichever list was used last
@@ -494,7 +693,6 @@ final class UIOverlay {
                 if self.releasedForDialog {
                     self.releasedForDialog = false
                     self.onWindowLevelRequest?(true)
-                    self.captureMouse()
                     self.clearOSD() // dialog answered — remove the hint
                 }
                 self.buildPickerButtons()
@@ -535,7 +733,7 @@ final class UIOverlay {
             ("💾 Drives", .pickerDrives),
             ("Sites", .showSites),
             ("🌐 Web", .showWeb),
-            ("Cancel", .pickerCancel),
+            renderer?.playing == nil ? ("Place…", .showPlace) : ("Cancel", .pickerCancel),
         ]
         let bw = (w - Double(bottom.count - 1) * gap) / Double(bottom.count)
         for (i, item) in bottom.enumerated() {
@@ -581,34 +779,24 @@ final class UIOverlay {
 
     // Called every frame from the render loop
     func tick() {
-        updateStrayCursor()
         let (dx, dy) = CGGetLastMouseDelta()
         let moved = dx != 0 || dy != 0
-        // While the right button is held, the mouse rotates the scene: don't
-        // move the panel cursor and don't show the panel
+        updateMouse(moved: moved)
+        updateStrayCursor()
+        // While the right button is held, the mouse moves the screen or tilts
+        // the scene: don't move the panel cursor and don't show the panel
         let rightHeld = NSEvent.pressedMouseButtons & 0x2 != 0
 
         // A web page takes the mouse instead of the panel
-        if let web = renderer?.web, web.hasPointer {
+        if let web = pageWithMouse {
             hide()
-            if NSApp.isActive {
-                pageHasMouse = true
-                captureMouse()
-                if moved && !rightHeld { web.moveCursor(dx: Double(dx), dy: Double(dy)) }
-            } else if pageHasMouse {
-                pageHasMouse = false
-                releaseMouse()
-            }
+            if NSApp.isActive, moved, !rightHeld { web.moveCursor(dx: Double(dx), dy: Double(dy)) }
             if osdDirty || osdShown != osdActive {
                 osdDirty = false
                 osdShown = osdActive
                 redraw()
             }
             return
-        }
-        if pageHasMouse {
-            pageHasMouse = false
-            releaseMouse()
         }
 
         // Any mouse button: while pressed and for half a second after,
@@ -652,7 +840,6 @@ final class UIOverlay {
         // the hint wouldn't show exactly when it is needed
         if loading && !releasedForDialog && CACurrentMediaTime() - loadStarted > 1.5 {
             releasedForDialog = true
-            releaseMouse(restorePosition: false)
             // Lower the window: the access dialog could be under it
             onWindowLevelRequest?(false)
             // Stays until the dialog is answered (cleared at the end of loadDir)
@@ -676,22 +863,28 @@ final class UIOverlay {
 
         guard active else {
             // Panel hidden, but the OSD plate may have updated — redraw the texture
-            if osdDirty {
+            if osdDirty || osdShown != osdActive {
                 osdDirty = false
+                osdShown = osdActive
                 redraw()
             }
             return
         }
 
-        // App deactivated — release the mouse
+        // Another app is in front
         if !NSApp.isActive {
             hide()
             return
         }
 
+        if let sliding {
+            if moved { slide(sliding) }
+            lastActivity = CACurrentMediaTime()
+        }
+
         // While RMB is held, the file picker is open or the timeline is being
         // dragged — auto-hide doesn't tick
-        if rightHeld || mode == .picker || mode == .sites || scrubbing {
+        if rightHeld || mode == .picker || mode == .sites || mode == .screen || mode == .place || scrubbing {
             lastActivity = CACurrentMediaTime()
             if rightHeld {
                 return
@@ -707,7 +900,9 @@ final class UIOverlay {
         // so the time plate follows the cursor
         let hovered = hitIndex()
         var maxAge = 0.5
-        if scrubbing {
+        if sliding != nil {
+            maxAge = 1.0 / 30
+        } else if scrubbing {
             scrubFraction = timelineFraction()
             maxAge = 1.0 / 30
         } else if hovered >= 0, case .timeline = buttons[hovered].action {
@@ -723,11 +918,54 @@ final class UIOverlay {
         guard worn != hmdWorn else { return }
         hmdWorn = worn
         if !worn {
-            pageHasMouse = false
-            releaseMouse()
-            hide() // hides the panel and releases the mouse
-        } else if active {
+            hide()
+        } else if !NSApp.isActive {
+            comeToFront()
+        }
+        updateMouse(moved: false)
+    }
+
+    // The mouse belongs to the headset for as long as it is worn. Letting go of
+    // it whenever the panel hid put it back on the monitor: the wheel then went
+    // to the window under it, and a click brought another app to the front,
+    // after which the panel no longer came up
+    private func updateMouse(moved: Bool) {
+        // Free for the monitor: headset off, no headset, a dialog there, or the
+        // cameras are on to look at the room (and perhaps the Mac)
+        let ours = hmdWorn && vrFrameCG != nil && !releasedForDialog && NSApp.modalWindow == nil
+            && renderer?.passthrough?.active != true
+        if NSApp.isActive {
+            behindSince = nil
+            comebacks = 0
+        } else if ours {
+            let since = behindSince ?? CACurrentMediaTime()
+            behindSince = since
+            // By itself a few times, then whenever the mouse is moved
+            if moved || (comebacks < 3 && CACurrentMediaTime() - since > 1.5) { comeToFront() }
+        }
+        if ours && NSApp.isActive {
             captureMouse()
+        } else {
+            releaseMouse(restorePosition: !releasedForDialog)
+        }
+    }
+
+    // Something else came to the front while the headset is on, where it can't
+    // be seen: take the mouse and the keyboard back
+    private var behindSince: Double?
+    private var comebacks = 0
+    private var lastComeToFront = 0.0
+    private func comeToFront() {
+        let now = CACurrentMediaTime()
+        guard now - lastComeToFront > 1, let frame = vrFrameCG else { return }
+        lastComeToFront = now
+        comebacks += 1
+        print("[player] another app was in front (\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")) — back to the player")
+        NSApp.activate(ignoringOtherApps: true)
+        // macOS may refuse. Then the next click settles it: put it on our window
+        if let at = CGEvent(source: nil)?.location, !frame.contains(at) {
+            savedMousePos = at
+            CGWarpMouseCursorPosition(CGPoint(x: frame.midX, y: frame.midY))
         }
     }
 
@@ -752,7 +990,7 @@ final class UIOverlay {
     private func captureMouse() {
         guard let frame = vrFrameCG, hmdWorn, !mouseCaptured else { return }
         mouseCaptured = true
-        savedMousePos = CGEvent(source: nil)?.location
+        if let at = CGEvent(source: nil)?.location, !frame.contains(at) { savedMousePos = at }
         CGWarpMouseCursorPosition(CGPoint(x: frame.midX, y: frame.midY))
         CGAssociateMouseAndMouseCursorPosition(0)
         setCursorHidden(true)
@@ -773,20 +1011,26 @@ final class UIOverlay {
         cursorU = 0.5
         cursorV = 0.5
         renderer?.anchorPanel() // pin the panel in front of the current gaze
-        captureMouse()
         redraw()
     }
 
     func hide() {
         guard active else { return }
         active = false
-        releasedForDialog = false
-        // The format submenu doesn't survive hiding the panel
-        if mode == .format {
+        sliding = nil
+        settingsOverPage = false
+        osdDirty = true
+        // The submenus don't survive hiding the panel
+        if mode == .format || mode == .screen || mode == .place {
             mode = .controls
             buildControlButtons()
         }
-        releaseMouse()
+    }
+
+    // The wheel nudges the mouse too: that must not bring up the panel
+    func markWheel() {
+        lastButtonHeld = CACurrentMediaTime()
+        lastActivity = lastButtonHeld
     }
 
     private func cursorCGPoint() -> CGPoint {
@@ -807,7 +1051,9 @@ final class UIOverlay {
             // Click outside buttons (or on the margin around the panel) hides
             // the panel. Without an open video keep the file list: behind it
             // is an empty scene
-            if renderer?.playing != nil || (mode != .picker && mode != .sites) {
+            if mode == .screen || mode == .place {
+                closeSettings()
+            } else if renderer?.playing != nil || (mode != .picker && mode != .sites) {
                 hide()
             }
             return nil
@@ -891,6 +1137,29 @@ final class UIOverlay {
             let idx = Self.speeds.firstIndex(of: cur) ?? 1
             renderer?.setPlaybackRate(Self.speeds[(idx + 1) % Self.speeds.count])
             redrawSoon()
+        case .slider(let slider):
+            sliding = slider
+            slide(slider)
+            redrawSoon()
+        case .showScreen:
+            mode = .screen
+            buildScreenButtons()
+            redrawSoon()
+        case .showPlace:
+            mode = .place
+            buildPlaceButtons()
+            redrawSoon()
+        case .settingsDone:
+            closeSettings()
+        case .screenReset:
+            renderer?.resetScreen()
+            redrawSoon()
+        case .choosePlace(let place):
+            renderer?.room.choose(place)
+        case .setClock(let clock):
+            renderer?.room.clock = clock
+            buildPlaceButtons()
+            redrawSoon()
         case .timeline:
             guard durationSeconds() != nil else { return nil }
             scrubbing = true
@@ -913,6 +1182,14 @@ final class UIOverlay {
 
     // LMB release: finish timeline dragging
     func mouseUp() -> UIAction? {
+        if let sliding {
+            self.sliding = nil
+            let (_, text) = reading(sliding)
+            print("[player] \(sliding): \(text)")
+            markActivity()
+            redrawSoon()
+            return nil
+        }
         guard scrubbing else { return nil }
         scrubbing = false
         markActivity()
@@ -999,6 +1276,10 @@ final class UIOverlay {
                 drawTimeline(ctx, rect: b.rect, showPreview: hovered || scrubbing)
                 continue
             }
+            if case .slider(let slider) = b.action {
+                drawSlider(ctx, b, slider, hovered: hovered || sliding == slider)
+                continue
+            }
             ctx.addPath(CGPath(roundedRect: b.rect, cornerWidth: 14, cornerHeight: 14, transform: nil))
             if hovered {
                 ctx.setFillColor(CGColor(red: 0.36, green: 0.42, blue: 0.95, alpha: 0.95))
@@ -1012,13 +1293,18 @@ final class UIOverlay {
                 drawVideoRow(ctx, rect: b.rect, entry: pickerEntries[idx])
                 continue
             }
-            let fontSize: CGFloat = mode == .picker ? 26 : (mode == .format ? 28 : 34)
+            let fontSize: CGFloat
+            switch mode {
+            case .picker, .place: fontSize = 26
+            case .format, .screen: fontSize = 28
+            default: fontSize = 32
+            }
             drawText(b.label(), in: b.rect, size: fontSize, color: .white,
                      centered: mode != .picker || !isEntryButton(b))
         }
 
         // "Format" submenu row labels
-        if mode == .format {
+        if mode == .format || mode == .place {
             for label in formatLabels {
                 drawText(label.text(), in: label.rect, size: 28,
                          color: NSColor(white: 0.8, alpha: 1), centered: false)
@@ -1045,6 +1331,11 @@ final class UIOverlay {
         case .format:
             drawText("Playback format", in: topRect, size: 30,
                      color: NSColor(white: 0.92, alpha: 1))
+        case .screen:
+            drawText(renderer?.showsScreen ?? true ? "Screen" : "Video around you", in: topRect, size: 30,
+                     color: NSColor(white: 0.92, alpha: 1))
+        case .place:
+            drawText("Where you watch", in: topRect, size: 30, color: NSColor(white: 0.92, alpha: 1))
         }
 
         drawOSDIfNeeded(ctx)
@@ -1144,7 +1435,7 @@ final class UIOverlay {
     }
 
     private func drawOSDIfNeeded(_ ctx: CGContext) {
-        guard osdActive, let text = transientActive ? osdText : stickyText else { return }
+        guard osdActive, let text = transientActive ? osdText : stickyText ?? "❚❚ Paused — click to play" else { return }
         // The plate adapts to the text; very long text gets a smaller font
         var fontSize = 34.0
         var textW = Double(NSAttributedString(string: text, attributes: [

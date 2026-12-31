@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs the built app without a headset (it then draws into a window), plays a
 # local 180° 3D file, one from a stand-in site and videos on a stand-in web page,
-# and keeps pictures and logs. With an argument: only the runs starting with it.
+# and keeps pictures and logs. With an argument: only the runs whose names start so (a|b for several).
 set -euo pipefail
 cd "$(dirname "$0")"
 ONLY="${1:-}"
@@ -27,6 +27,8 @@ ffmpeg -v error -f lavfi -i "testsrc2=s=1920x960:r=30:d=20" -filter_complex \
 	-map "[ball]" -c:v libx264 -preset ultrafast -movflags +faststart work/ball_360_mono.mp4 \
 	-map "[cube]" -c:v libx264 -preset ultrafast -movflags +faststart work/cube.mp4
 cp web.html work/
+# A stand-in for the photograph of the cinema: a red box where its screen is
+ffmpeg -v error -i ../player/environment.jpg -frames:v 1 -vf "scale=4096:2048,eq=brightness=0.25,drawgrid=w=128:h=128:t=2:c=white@0.4,drawbox=x=2810:y=860:w=573:h=241:c=red:t=fill" -q:v 3 work/cinema_hall.jpg
 
 # Nothing outside the bundle and the system may be needed
 otool -L "$APP/Contents/MacOS/vrplayer" | tee out/libraries.txt
@@ -36,7 +38,7 @@ fi
 
 run() { # name, seconds, arguments…
 	local name="$1" seconds="$2"; shift 2
-	[[ "$name" == "$ONLY"* ]] || return 0
+	[[ "$name" =~ ^($ONLY) ]] || return 0
 	open -n "$APP" --args "$@"
 	sleep "$seconds"
 	screencapture -x "out/$name.png" || true
@@ -71,12 +73,23 @@ run web-back 16 --web "$PAGE?src=clip.mp4" --web-do "wait 5; watch; wait 3; key 
 run web-cube 15 --web "$PAGE?hidden=1&src=http://127.0.0.1:8098/cube.mp4" --web-do "wait 5; watch; wait 3; key 3; wait 1; say"
 run web-ball 9 "$PWD/work/ball_360_mono.mp4"
 run web-start 8 --web ""
+# The keyboard for the mouse comes up with the text field; what is clicked on it lands there
+run web-keys 15 --web "$PAGE?src=clip.mp4" --web-do "wait 5; move 110 150; click; wait 1; tap h i space shift t o; wait 1; say"
+run web-settings 12 --web "$PAGE?src=clip.mp4" --web-do "wait 5; settings"
+# A film in a photographed place, with the screen where the photo has one, and the clock
+run place-film 12 "$PWD/work/film_1080p_30fps_stereo_abl.mp4" --place cinema_hall --places-from http://127.0.0.1:8099/
+run place-behind 10 "$PWD/work/Test clip_180_SBS.mp4" --place cinema_hall
+run place-only 9 --place cinema_hall
+run place-missing 8 --place lake_pier --places-from http://127.0.0.1:8099/
+for page in screen place; do
+	run "panel-$page" 8 "$PWD/work/film_1080p_30fps_stereo_abl.mp4" --panel "$page" "$PWD/out/shown-$page.png"
+done
 # The headset comes off: the same page as a window on the monitor
 run web-monitor 14 --web "$PAGE?src=clip.mp4" --web-do "wait 4; off; wait 2; on; wait 2; off; wait 1"
 run web-again 14 --web "$PAGE?src=clip.mp4" --web-do "wait 4; off; wait 2; on; wait 2; say; watch; wait 2; say"
 
 has() { # run, text
-	[[ "$1" == "$ONLY"* ]] || return 0
+	[[ "$1" =~ ^($ONLY) ]] || return 0
 	grep -q -- "$2" "out/$1.log" || { echo "$1: “$2” is missing"; FAILED=1; }
 }
 FAILED=0
@@ -95,10 +108,14 @@ has web-back "\[check\] page"
 has web-cube "watching in VR: 1920×1080, flat screen, mono"
 has web-cube "projection: 360° cube"
 # Not blank: the page's colours are on the screen (a blank window is all grey)
-if [[ web-monitor == "$ONLY"* ]]; then
+if [[ web-monitor =~ ^($ONLY) ]]; then
 	ffmpeg -v error -i out/web-monitor.png -vf "crop=iw*0.5:ih*0.3:iw*0.05:ih*0.4,signalstats,metadata=print:key=lavfi.signalstats.SATAVG:file=-" -f null - \
 		| sed -n 's/.*SATAVG=//p' | awk '{ exit !($1 > 20) }' || { echo "web-monitor: the page is blank"; FAILED=1; }
 fi
+has web-keys "typed hi To"
+has place-film "Cinema is here"
+has place-film "\\[room\\] Cinema, 4096×2048"
+has place-missing "can't fetch Lake pier: answer 404"
 has web-again "\\[check\\] page.*2560×1544"
 has web-again "\\[check\\] watching.*4096×2048"
 [[ $FAILED == 0 ]] || exit 1

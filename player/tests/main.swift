@@ -286,5 +286,37 @@ check(format("Film 3D HSBS", video(1920, 1080, ["shape": "RECTANGULAR"])) == "FL
 check(format("Reef dive", video(4096, 2048)) == "REEF_DIVE_" && format("Reef 360 mono", video(4096, 2048)).contains("360_MONO")
       && format("Reef", video(4096, 4096)) == "360_TB", "other sites")
 
+// MARK: - Places, wheel, screen, keyboard
+
+check(Set(Place.all.map(\.id)).count == Place.all.count && Place.all.count == 10, "ten different places")
+check(Place.named("nowhere").id == "space" && Place.named(nil).download == nil
+      && Place.named("cinema_hall").download?.absoluteString
+        == "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/cinema_hall.jpg", "where a place comes from")
+check(Place.isPhoto(Data([0xFF, 0xD8, 0xFF, 0xE0]), bytes: 5_000_000)
+      && !Place.isPhoto(Data("<html>".utf8), bytes: 5_000_000)
+      && !Place.isPhoto(Data([0xFF, 0xD8, 0xFF]), bytes: 900), "an error page is not a photo")
+
+var rest = 0.0
+check(Wheel.steps(delta: 0.1, precise: false, rest: &rest) == 1 && Wheel.steps(delta: -0.1, precise: false, rest: &rest) == -1
+      && Wheel.steps(delta: 40, precise: false, rest: &rest) == 3 && Wheel.steps(delta: 0, precise: false, rest: &rest) == 0,
+      "every notch of a wheel counts")
+var padSteps = 0
+for _ in 0..<10 { padSteps += Wheel.steps(delta: 7, precise: true, rest: &rest) }
+check(padSteps == 2, "touchpad deltas add up")
+
+check(abs(ScreenGeometry.halfWidth(sizeDeg: 55, distance: 3) - tanf(27.5 * .pi / 180)) < 1e-5
+      && ScreenGeometry.halfWidth(sizeDeg: 55, distance: 6) < ScreenGeometry.halfWidth(sizeDeg: 55, distance: 3)
+      && ScreenGeometry.halfWidth(sizeDeg: 140, distance: 1) <= 2.2, "a screen farther away looks smaller")
+check(abs(ScreenGeometry.eyeShift(distance: 3, film3D: false) - 0.0105) < 1e-6
+      && ScreenGeometry.eyeShift(distance: 10, film3D: true) == ScreenGeometry.eyeShift(distance: 3, film3D: true)
+      && ScreenGeometry.eyeShift(distance: 10, film3D: false) < 0.004, "eye shift")
+
+func types(_ c: Character, _ code: UInt16, _ shift: Bool) -> Bool {
+    KeyCodes.key(for: c).map { $0.code == code && $0.shift == shift } ?? false
+}
+check(types("a", 0, false) && types("A", 0, true) && types("@", 19, true) && KeyCodes.key(for: "é") == nil, "keys")
+check((KeyCodes.letters + KeyCodes.symbols).joined().allSatisfy { KeyCodes.key(for: $0) != nil },
+      "every key on the keyboard types something")
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

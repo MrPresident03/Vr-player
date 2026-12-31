@@ -28,6 +28,107 @@ enum HeadsetAudio {
         return nil
     }
 
+    // MARK: - Volume
+    //
+    // The headset's own volume, which macOS keeps for it and the volume keys
+    // change too. Both a real control and macOS's stand-in for one are used
+
+    // Looked up again only when it is gone: this is asked several times a second
+    private static var known: Device?
+    private static var lookedUp = 0.0
+    private static var device: Device? {
+        if let known, isAlive(known.id) { return known }
+        let now = Date.timeIntervalSinceReferenceDate
+        guard now - lookedUp > 3 else { return nil }
+        lookedUp = now
+        known = find()
+        return known
+    }
+
+    private static var volumeAddresses: [AudioObjectPropertyAddress] {
+        [address(kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeOutput),
+         AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar,
+                                    mScope: kAudioObjectPropertyScopeOutput, mElement: 1),
+         AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar,
+                                    mScope: kAudioObjectPropertyScopeOutput, mElement: 2),
+         address(AudioObjectPropertySelector(0x766D_7663), kAudioObjectPropertyScopeOutput)] // 'vmvc'
+    }
+
+    static var isDefaultOutput: Bool { device.map { $0.id == defaultOutput() } ?? false }
+
+    // nil — no headset, or it has no volume of its own
+    static var volume: Float? {
+        guard let id = device?.id else { return nil }
+        for var addr in volumeAddresses where AudioObjectHasProperty(id, &addr) {
+            var value: Float32 = 0
+            var size = UInt32(MemoryLayout<Float32>.size)
+            if AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr {
+                return isMuted(id) ? 0 : value
+            }
+        }
+        return nil
+    }
+
+    static func setVolume(_ wanted: Float) -> Bool {
+        guard let id = device?.id else { return false }
+        var value = Float32(max(0, min(1, wanted)))
+        var done = false
+        for var addr in volumeAddresses where AudioObjectHasProperty(id, &addr) {
+            guard AudioObjectSetPropertyData(id, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &value) == noErr
+            else { continue }
+            done = true
+            // The left and right channels are the only ones set one by one
+            if addr.mElement == kAudioObjectPropertyElementMain { break }
+        }
+        guard done else { return false }
+        if value > 0 {
+            if isMuted(id) { setMuted(id, false) }
+            UserDefaults.standard.set(value, forKey: "headsetVolume")
+        }
+        last = volume
+        return true
+    }
+
+    // Before a video starts: a headset turned all the way down gets its last
+    // volume back
+    static func makeAudible() {
+        guard let now = volume, now < 0.02 else { return }
+        let before = UserDefaults.standard.object(forKey: "headsetVolume") as? Float ?? 0.5
+        if setVolume(max(0.2, before)) {
+            print("[audio] the headset was silent: volume back to \(Int(max(0.2, before) * 100))%")
+        }
+    }
+
+    // Once a second: changes made by something else, for the log
+    private static var last: Float?
+    static func noteChanges() {
+        let now = volume
+        defer { last = now }
+        guard let now, let last, abs(now - last) > 0.005 else { return }
+        print("[audio] headset volume \(Int((last * 100).rounded()))% → \(Int((now * 100).rounded()))%, not by the player")
+    }
+
+    private static func isAlive(_ id: AudioDeviceID) -> Bool {
+        var addr = address(kAudioDevicePropertyDeviceIsAlive)
+        var alive: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &alive) == noErr && alive != 0
+    }
+
+    private static func isMuted(_ id: AudioDeviceID) -> Bool {
+        var addr = address(kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput)
+        var muted: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectHasProperty(id, &addr)
+            && AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &muted) == noErr && muted != 0
+    }
+
+    private static func setMuted(_ id: AudioDeviceID, _ on: Bool) {
+        var addr = address(kAudioDevicePropertyMute, kAudioObjectPropertyScopeOutput)
+        var muted: UInt32 = on ? 1 : 0
+        _ = AudioObjectSetPropertyData(id, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &muted)
+    }
+
     // MARK: - The Mac's output
     //
     // Web pages play through whatever output the Mac is set to; there is no way
@@ -42,7 +143,7 @@ enum HeadsetAudio {
               let uid = text(current, kAudioDevicePropertyDeviceUID) else { return }
         UserDefaults.standard.set(uid, forKey: savedKey)
         if setDefaultOutput(headset.id) {
-            print("[audio] Mac sound output: \(headset.name), for the browser")
+            print("[audio] Mac sound output: \(headset.name), for the browser, volume \(volume.map { "\(Int($0 * 100))%" } ?? "unknown")")
         } else {
             UserDefaults.standard.removeObject(forKey: savedKey)
         }

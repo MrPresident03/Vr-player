@@ -53,6 +53,10 @@ struct Uniforms {
     float4 p7;       // flat screen: half-sizes in tan units (xy), eye disparity (z), background brightness (w)
     float4 p8;       // subtitles: x on, y center (tan up), zw half-sizes in tan units
     float4 p9;       // web page: x cursor on, yz its place on the flat screen (uv)
+    float4 p10;      // where the flat screen stands: cos/sin of its yaw (left +), cos/sin of its pitch (up +)
+    float4 p11;      // surroundings: x part of the panorama straight ahead (u), y light from the screen,
+                     // z step forward inside a 180°/360° video, w their brightness behind a 180° video
+    float4 p12;      // clock: x 0 off, 1 in the scene, 2 fixed to the view; yz center, w half width (tan units)
 };
 
 constant float FX = 0.3585564;
@@ -101,6 +105,22 @@ static float2 project_dir(float3 w, int mode, int stereo, int eye, float fovRad,
         u = clamp(u + shift, 0.0, 1.0);
     }
     return layout_uv(float2(u, v), stereo, eye);
+}
+
+// World direction -> as seen from the flat screen's own straight ahead
+static float3 to_screen(float3 w, float4 q) {
+    float3 v = float3(q.x * w.x - q.y * w.z, w.y, q.y * w.x + q.x * w.z);
+    return float3(v.x, q.z * v.y + q.w * v.z, -q.w * v.y + q.z * v.z);
+}
+
+// The photographed surroundings. ang is the angle one output pixel covers
+static float3 surroundings(texture2d<float> env, float3 w, float forward, float ang) {
+    constexpr sampler s(mag_filter::linear, min_filter::linear, mip_filter::linear,
+                        s_address::repeat, t_address::clamp_to_edge);
+    float2 uv = float2(atan2(w.x, -w.z) / (2.0 * PI) + forward, 0.5 - asin(clamp(w.y, -1.0, 1.0)) / PI);
+    float cosLat = max(sqrt(max(1.0 - w.y * w.y, 0.0)), 0.05);
+    float2 texels = float2(ang / cosLat * env.get_width() / (2.0 * PI), ang * env.get_height() / PI);
+    return env.sample(s, uv, level(max(log2(max(texels.x, texels.y)) - 0.25, 0.0))).rgb;
 }
 
 // Flat screen (mode 3): a rectangle across the forward axis, p.xy are its
@@ -221,7 +241,8 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                         texture2d<float> camL [[texture(3)]],
                         texture2d<float> camR [[texture(4)]],
                         texture2d<float> env [[texture(5)]],
-                        texture2d<float> sub [[texture(6)]]) {
+                        texture2d<float> sub [[texture(6)]],
+                        texture2d<float> clock [[texture(7)]]) {
     constexpr sampler smp(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
     // Flat screen: the video comes as a mipmapped copy (see Renderer.mipmappedVideo)
     constexpr sampler smpMip(mag_filter::linear, min_filter::linear, mip_filter::linear,
@@ -295,49 +316,90 @@ fragment float4 fs_main(VSOut in [[stage_in]],
         float depthShift = stereo == 0 ? 0.0 : (eye == 0 ? uni.p6.y : -uni.p6.y);
         bool valid;
         float3 sampled;
+        // The angle one output pixel covers: ~0.000921 of local lens
+        // coordinates (1.84 over 2000 px), turned into tan units by the LUT
+        // scale and the calibration matrix
+        float pixTan = 0.000921 * scale[ch] * length(float2(k3, k4));
+        float pixAng = pixTan * rsqrt(1.0 + tanx * tanx + tanyDown * tanyDown);
         if (mode == 3) {
-            float2 suv = flat_uv(w, eye, uni.p7, valid);
-            suv.x += depthShift;
-            if (!valid || suv.x < 0.0 || suv.x > 1.0) {
-                // Around the screen: the dimmed environment panorama
-                sampled = float3(0.0);
-                if (uni.p7.w > 0.0 && valid == false) {
-                    bool envValid;
-                    float2 euv = project_dir(w, 0, 0, 0, 0.0, 0.0, envValid);
-                    sampled = env.sample(smp, euv).rgb * uni.p7.w;
+            float3 ws = to_screen(w, uni.p10);
+            float2 suv = float2(0.0);
+            float cover = 0.0; // how much of this pixel is the screen: its edges are smooth
+            float2 beside = float2(4.0); // tan units from the nearest edge
+            if (uni.p7.x > 0.0) {
+                suv = flat_uv(ws, eye, uni.p7, valid);
+                if (ws.z < -1e-3) {
+                    beside = max(fabs(suv - 0.5) - 0.5, 0.0) * 2.0 * uni.p7.xy;
+                    float2 inside = (0.5 - fabs(suv - 0.5)) * 2.0 * uni.p7.xy / pixTan;
+                    cover = saturate(min(inside.x, inside.y) + 0.5);
                 }
-            } else if (hasVideo) {
-                // Minification: one output pixel spans ~0.000921 of local
-                // lens coordinates (1.84 over 2000 px), turned into tan units
-                // by the LUT scale and the calibration matrix
-                float pixTan = 0.000921 * scale[ch] * length(float2(k3, k4));
-                float2 eyeTex = float2(videoY.get_width(), videoY.get_height());
-                if (stereo == 1) {
-                    eyeTex.x *= 0.5;
-                } else if (stereo == 2) {
-                    eyeTex.y *= 0.5;
+                suv.x += depthShift;
+            }
+            float2 eyeTex = float2(videoY.get_width(), videoY.get_height());
+            if (stereo == 1) {
+                eyeTex.x *= 0.5;
+            } else if (stereo == 2) {
+                eyeTex.y *= 0.5;
+            }
+            float3 around = float3(0.0);
+            if (cover < 1.0 && (uni.p7.w > 0.0 || uni.p11.y > 0.0)) {
+                float3 photo = surroundings(env, w, uni.p11.x, pixAng);
+                around = photo * uni.p7.w;
+                if (hasVideo && uni.p11.y > 0.0) {
+                    // The film lights the room: the blurred picture at the
+                    // nearest edge, fading with the distance from the screen
+                    float2 near = mix(float2(0.5), saturate(suv), 0.75);
+                    if (ws.z > -1e-3) {
+                        near = float2(0.5);
+                    }
+                    float blur = log2(max(max(eyeTex.x, eyeTex.y) / 14.0, 1.0));
+                    float3 shine = sample_video(videoY, videoCbCr, smpMip, layout_uv(near, stereo, eye), blur,
+                                                uni.p4, false);
+                    float far = length(beside);
+                    around += photo * shine * uni.p11.y / (1.0 + 2.2 * far * far);
                 }
+            }
+            if (cover > 0.0 && hasVideo && suv.x >= 0.0 && suv.x <= 1.0) {
                 float2 texels = pixTan / (2.0 * uni.p7.xy) * eyeTex;
                 float lod = max(log2(max(texels.x, texels.y)), 0.0);
-                sampled = sample_video(videoY, videoCbCr, smpMip, layout_uv(suv, stereo, eye), lod, uni.p4,
+                sampled = sample_video(videoY, videoCbCr, smpMip, layout_uv(saturate(suv), stereo, eye), lod, uni.p4,
                                        uni.p6.w > 0.5);
                 if (uni.p9.x > 0.5) {
                     // Mouse cursor on a web page: white dot with a dark outline
-                    float d = length((suv - uni.p9.yz) * 2.0 * uni.p7.xy);
-                    sampled = mix(sampled, float3(0.0), 1.0 - smoothstep(0.0085, 0.0100, d));
-                    sampled = mix(sampled, float3(1.0), 1.0 - smoothstep(0.0055, 0.0070, d));
+                    float d = length((suv - uni.p9.yz) * 2.0 * uni.p7.xy) / uni.p7.x;
+                    sampled = mix(sampled, float3(0.0), 1.0 - smoothstep(0.0121, 0.0143, d));
+                    sampled = mix(sampled, float3(1.0), 1.0 - smoothstep(0.0079, 0.0100, d));
                 }
+                sampled = mix(around, sampled, cover);
             } else {
-                sampled = float3(0.16);
+                sampled = mix(around, float3(0.0), cover);
             }
         } else {
             float2 frameSize = float2(videoY.get_width(), videoY.get_height());
             float2 uv;
+            float3 world = w;
+            if (uni.p11.z != 0.0) {
+                // A step forward (or back) inside the sphere the video is on:
+                // where the ray from there meets it
+                float t = uni.p11.z;
+                float b = -t * w.z;
+                float reach = -b + sqrt(max(b * b + 1.0 - t * t, 0.0));
+                w = normalize(float3(0.0, 0.0, -t) + reach * w);
+                pixAng *= reach;
+            }
             if (mode == 4) {
                 uv = cube_uv(w, stereo, eye, frameSize);
             } else {
                 uv = project_dir(w, mode, stereo, eye, fovRad, depthShift, valid);
                 if (!valid) {
+                    if (uni.p11.w > 0.0) {
+                        sampled = surroundings(env, world, uni.p11.x, pixAng) * uni.p11.w;
+                        if (chromatic) {
+                            rgb[ch] = sampled[ch];
+                        } else {
+                            rgb = sampled;
+                        }
+                    }
                     continue;
                 }
             }
@@ -346,8 +408,7 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             // angular size of one output pixel
             float lod = 0.0;
             if (hasVideo && uni.p6.z > 0.5) {
-                float pixTan = 0.000921 * scale[ch] * length(float2(k3, k4));
-                float ang = pixTan * rsqrt(1.0 + tanx * tanx + tanyDown * tanyDown);
+                float ang = pixAng;
                 float2 eyeTex = frameSize;
                 if (stereo == 1) {
                     eyeTex.x *= 0.5;
@@ -429,6 +490,9 @@ fragment float4 fs_main(VSOut in [[stage_in]],
         float subTanX = k3 * aS - k4 * bS;
         float subTanUp = -(k4 * aS + k3 * bS);
         float3 sDir = (uni.rot * float4(subTanX, subTanUp, -1.0, 0.0)).xyz;
+        if (mode == 3) {
+            sDir = to_screen(sDir, uni.p10);
+        }
         if (sDir.z < -1e-3) {
             float sx = sDir.x / -sDir.z + (eye == 0 ? -0.0115 : 0.0115);
             float sy = sDir.y / -sDir.z;
@@ -436,6 +500,31 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             if (all(suv >= 0.0) && all(suv <= 1.0)) {
                 float4 sc = sub.sample(smp, suv);
                 rgb = rgb * (1.0 - sc.a) + sc.rgb;
+            }
+        }
+    }
+
+    // Clock: a small plate above the screen (or high up in a 180°/360° video),
+    // or fixed in the corner of the view
+    if (uni.p12.x > 0.5) {
+        float aC = local_x * scale[1];
+        float bC = (local_y - 0.0002302693) * scale[1];
+        float3 cDir = float3(k3 * aC - k4 * bC, -(k4 * aC + k3 * bC), -1.0);
+        float shift = 0.0115;
+        if (uni.p12.x < 1.5) {
+            cDir = (uni.rot * float4(cDir, 0.0)).xyz;
+            if (mode == 3) {
+                cDir = to_screen(cDir, uni.p10);
+                shift = uni.p7.z;
+            }
+        }
+        if (cDir.z < -1e-3) {
+            float2 at = float2(cDir.x / -cDir.z + (eye == 0 ? -shift : shift), cDir.y / -cDir.z) - uni.p12.yz;
+            float halfH = uni.p12.w * float(clock.get_height()) / float(clock.get_width());
+            float2 cuv = float2(at.x / (2.0 * uni.p12.w) + 0.5, 0.5 - at.y / (2.0 * halfH));
+            if (all(cuv >= 0.0) && all(cuv <= 1.0)) {
+                float4 cc = clock.sample(smp, cuv);
+                rgb = rgb * (1.0 - cc.a) + cc.rgb;
             }
         }
     }
@@ -740,6 +829,8 @@ final class HeadTracker {
     private var offsetTarget = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
     private var offsetCurrent = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
     private var manualPitch: Float = 0
+    // How far above the horizon the view was at the last full recenter
+    private(set) var gazePitch: Float = 0
     private var lastSmoothTime = CACurrentMediaTime()
 
     func requestRecenter() {
@@ -761,7 +852,8 @@ final class HeadTracker {
         recenter = simd_quatf(angle: -yaw, axis: SIMD3<Float>(0, 1, 0))
         didAutoRecenter = true
         // Compensate head pitch with a manual scene pitch
-        manualPitch = max(-1.4, min(1.4, -asin(max(-1, min(1, f.y)))))
+        gazePitch = asin(max(-1, min(1, f.y)))
+        manualPitch = max(-1.4, min(1.4, -gazePitch))
         offsetTarget = simd_quatf(angle: manualPitch, axis: SIMD3<Float>(1, 0, 0))
         offsetCurrent = offsetTarget
     }
@@ -790,7 +882,9 @@ final class HeadTracker {
     // Last view pose — used to anchor the UI panel
     private(set) var viewQuat = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
 
-    func viewRotation() -> float4x4 {
+    // tilted: with the manual scene pitch. Around the flat screen the horizon
+    // stays level; there the screen itself is moved (Renderer.moveScreen)
+    func viewRotation(tilted: Bool = true) -> float4x4 {
         guard let q = currentOrientation() else {
             // No pose (not started yet, or the stream went stale): keep the
             // last view instead of jumping to identity
@@ -809,7 +903,7 @@ final class HeadTracker {
         }
 
         smoothManual()
-        let view = offsetCurrent * recenter * q
+        let view = tilted ? offsetCurrent * recenter * q : recenter * q
         viewQuat = view
 
         var gyro = [Float](repeating: 0, count: 3)
@@ -840,8 +934,11 @@ struct Uniforms {
     var p5: SIMD4<Float> // passthrough on, camera FOV (rad), brightness, camera mode
     var p6: SIMD4<Float> // camera convergence, video stereo depth, mipmapped sphere video, cubic luma
     var p7: SIMD4<Float> // flat screen: half-sizes in tan units, eye disparity, background brightness
-    var p8: SIMD4<Float>
-    var p9: SIMD4<Float> // subtitles: on, center (tan up), half-sizes in tan units
+    var p8: SIMD4<Float> // subtitles: on, center (tan up), half-sizes in tan units
+    var p9: SIMD4<Float> // web page cursor: on, uv
+    var p10: SIMD4<Float> // flat screen's direction: cos/sin yaw, cos/sin pitch
+    var p11: SIMD4<Float> // surroundings: forward, light from the screen, step forward, brightness behind 180°
+    var p12: SIMD4<Float> // clock: where, center, half width
 }
 
 // MARK: - Video
@@ -861,7 +958,6 @@ final class VideoSource {
     private(set) var fullRange = false
     private(set) var bt2020 = false
     private(set) var isBGRA = false
-    private(set) var audioDeviceID: AudioDeviceID?
     private var endObserver: NSObjectProtocol?
     let source: MediaSource
     let subtitles: SubtitleController
@@ -1141,60 +1237,11 @@ final class VideoSource {
     func routeAudioToHeadset() {
         guard let device = HeadsetAudio.find() else { return }
         player.audioOutputDeviceUniqueID = device.uid
-        audioDeviceID = device.id
         print("[audio] Audio routed to headset: \(device.name)")
     }
 
-    // The device's "virtual" system volume ('vmvc') — controlled by the slider
-    // in Sound settings when the USB device has no volume control of its own
-    private static let virtualMainVolume = AudioObjectPropertySelector(0x766D_7663) // 'vmvc'
-
-    // (selector, element) pairs in order of preference: hardware control,
-    // per-channel, then the macOS virtual volume
-    private var volumeAddresses: [AudioObjectPropertyAddress] {
-        let candidates: [(AudioObjectPropertySelector, UInt32)] = [
-            (kAudioDevicePropertyVolumeScalar, UInt32(kAudioObjectPropertyElementMain)),
-            (kAudioDevicePropertyVolumeScalar, 1),
-            (kAudioDevicePropertyVolumeScalar, 2),
-            (Self.virtualMainVolume, UInt32(kAudioObjectPropertyElementMain)),
-        ]
-        return candidates.map {
-            AudioObjectPropertyAddress(
-                mSelector: $0.0,
-                mScope: kAudioObjectPropertyScopeOutput,
-                mElement: $0.1)
-        }
-    }
-
-    func deviceVolume() -> Float? {
-        guard let id = audioDeviceID else { return nil }
-        for var addr in volumeAddresses {
-            guard AudioObjectHasProperty(id, &addr) else { continue }
-            var vol: Float32 = 0
-            var size = UInt32(MemoryLayout<Float32>.size)
-            if AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &vol) == noErr {
-                return vol
-            }
-        }
-        return nil
-    }
-
-    func setDeviceVolume(_ v: Float) -> Bool {
-        guard let id = audioDeviceID else { return false }
-        var vol = Float32(max(0, min(1, v)))
-        let size = UInt32(MemoryLayout<Float32>.size)
-        var ok = false
-        for var addr in volumeAddresses {
-            guard AudioObjectHasProperty(id, &addr) else { continue }
-            if AudioObjectSetPropertyData(id, &addr, 0, nil, size, &vol) == noErr {
-                ok = true
-                if addr.mSelector != kAudioDevicePropertyVolumeScalar || addr.mElement == UInt32(kAudioObjectPropertyElementMain) {
-                    break // main or virtual control only needs to be set once
-                }
-            }
-        }
-        return ok
-    }
+    // The sound goes to the headset (routeAudioToHeadset)
+    var playsInHeadset: Bool { player.audioOutputDeviceUniqueID != nil }
 
     private static func makeOutput(attempt: Int) -> AVPlayerItemVideoOutput {
         switch formatAttempts[attempt] {
@@ -1352,10 +1399,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     let placeholderY: MTLTexture
     private(set) lazy var subtitleBitmap = SubtitleBitmap(device: device)
     let placeholderCbCr: MTLTexture
-    // Environment instead of gray emptiness while no file is open: a 360°
-    // equirect panorama from Resources (generated by tools/nebula.swift),
-    // loaded in the background after startup
-    private var envTexture: MTLTexture?
+    // The surroundings and the clock
+    let room: Room
     let tracker = HeadTracker()
     var video: VideoSource?
     // The web browser, while it is open. Never together with a video of our own
@@ -1398,13 +1443,126 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
+    // How far away it stands. With its size this is all there is to a screen
+    // in the open: see ScreenGeometry
+    var screenDistance = UserDefaults.standard.object(forKey: "screenDistance") as? Float ?? ScreenGeometry.usual {
+        didSet {
+            screenDistance = max(ScreenGeometry.nearest, min(ScreenGeometry.farthest, screenDistance))
+            UserDefaults.standard.set(screenDistance, forKey: "screenDistance")
+        }
+    }
+    // Where it stands: radians, left and up from straight ahead. Up is
+    // remembered, the side is for the moment (recentering brings it back)
+    var screenYaw: Float = 0 {
+        didSet { screenYaw = max(-.pi, min(.pi, screenYaw)) }
+    }
+    var screenPitch = UserDefaults.standard.object(forKey: "screenPitch") as? Float ?? 0 {
+        didSet {
+            screenPitch = max(-1.2, min(1.4, screenPitch))
+            UserDefaults.standard.set(screenPitch, forKey: "screenPitch")
+        }
+    }
+    // The picture follows those smoothly
+    private var shownYaw: Float = 0
+    private var shownPitch: Float?
+    private var shownDistance: Float?
+    // Step forward inside a 180°/360° video (0 — where the camera stood)
+    var stepForward: Float = 0 {
+        didSet { stepForward = max(-0.5, min(0.7, stepForward)) }
+    }
+
+    // A flat picture is up: a film or a web page (or nothing at all)
+    var showsScreen: Bool { showsPage || (playing != nil && config.projection == .flat) }
+
+    func moveScreen(dx: Double, dy: Double) {
+        screenYaw -= Float(dx) * 0.002
+        screenPitch -= Float(dy) * 0.002
+    }
+
+    // Steps of the wheel, + is nearer
+    func changeDistance(steps: Int) {
+        if showsScreen {
+            screenDistance *= powf(0.88, Float(steps))
+            overlay?.showOSD(String(format: "Distance %.1f m", screenDistance))
+        } else if playing != nil {
+            stepForward += 0.06 * Float(steps)
+            showStep()
+        }
+    }
+
+    private func showStep() {
+        let percent = Int((stepForward * 100).rounded())
+        overlay?.showOSD(percent == 0 ? "Usual place" : percent > 0 ? "Forward \(percent)%" : "Back \(-percent)%")
+    }
+
+    // The wheel alone: the size of the screen; in a 180°/360° video a step
+    func turnWheel(steps: Int) {
+        if showsPage {
+            changePageSize(by: Float(steps) * 3)
+        } else if showsScreen {
+            changeScreenSize(by: Float(steps) * 3)
+        } else {
+            changeDistance(steps: steps)
+        }
+    }
+
+    func recenter() {
+        tracker.requestRecenter()
+        screenYaw = 0
+        print("[player] recenter")
+    }
+
+    func recenterFully() {
+        tracker.requestFullRecenter()
+        screenYaw = 0
+        screenPitch = tracker.gazePitch
+    }
+
+    // A place comes with its own spot for the screen
+    func settle(in place: Place) {
+        screenYaw = 0
+        screenPitch = place.screenHeight * .pi / 180
+        if let width = place.screenWidth {
+            screenWidthDeg = width
+            screenDistance = ScreenGeometry.usual
+        }
+    }
+
+    // MARK: Volume
+    //
+    // One volume for everything: the headset's own, as long as the sound goes
+    // there; otherwise the video's
+
+    private var headsetHasSound: Bool { video?.playsInHeadset ?? HeadsetAudio.isDefaultOutput }
+
+    var volume: Float {
+        if headsetHasSound, let volume = HeadsetAudio.volume { return volume }
+        return video?.player.volume ?? Float(web?.pageVolume ?? 1)
+    }
+
+    func setVolume(_ wanted: Float) {
+        let value = max(0, min(1, wanted))
+        if headsetHasSound, HeadsetAudio.setVolume(value) {
+            // Only one of the two should ever turn it down
+            video?.player.volume = 1
+            if value > 0 { web?.makeAudible() }
+        } else if let player = video?.player {
+            player.volume = value
+            UserDefaults.standard.set(value, forKey: "volume")
+        } else {
+            web?.setPageVolume(Double(value))
+        }
+        overlay?.redrawSoon()
+    }
+
     // The same for web pages: text wants a larger screen than a film
     static let defaultPageWidthDeg: Float = 70
     private(set) var pageWidthDeg = UserDefaults.standard.object(forKey: "pageWidth") as? Float ?? defaultPageWidthDeg
 
     func changePageSize(by delta: Float) {
-        pageWidthDeg = max(40, min(120, pageWidthDeg + delta))
+        pageWidthDeg = max(30, min(130, pageWidthDeg + delta))
         UserDefaults.standard.set(pageWidthDeg, forKey: "pageWidth")
+        overlay?.showOSD("Page \(Int(pageWidthDeg))°")
         print("[web] page size: \(Int(pageWidthDeg))°")
     }
 
@@ -1417,6 +1575,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         let remembered = FormatStore.config(for: web.videoKey)
         loadConfig(remembered ?? detection.config)
         playbackRate = 1
+        stepForward = 0
+        HeadsetAudio.makeAudible()
+        web.makeAudible()
         let coarse = WebFormat.isCoarse(shown, wrapped: config.projection != .flat)
         overlay?.showOSD(coarse ? "Only \(shown.width)×\(shown.height) — pick a higher quality on the page (Esc)"
                                 : "\(formatSummary) — F shape, G 3D, Esc back", duration: coarse ? 6 : 4)
@@ -1429,9 +1590,26 @@ final class Renderer: NSObject, MTKViewDelegate {
     // usual size
     func resetPicture() {
         config = detection.config
-        screenWidthDeg = Self.defaultScreenWidthDeg
+        screenWidthDeg = room.place.screenWidth ?? Self.defaultScreenWidthDeg
+        screenDistance = ScreenGeometry.usual
+        screenYaw = 0
+        screenPitch = room.place.screenHeight * .pi / 180
+        stepForward = 0
         overlay?.showOSD("Picture reset: \(formatSummary)")
         print("[player] picture reset: \(config.projection.label), \(config.stereo.label)")
+    }
+
+    // "Reset" on the Screen page: the screen alone, not the format
+    func resetScreen() {
+        screenDistance = ScreenGeometry.usual
+        screenYaw = 0
+        screenPitch = room.place.screenHeight * .pi / 180
+        stepForward = 0
+        if showsPage {
+            changePageSize(by: Self.defaultPageWidthDeg - pageWidthDeg)
+        } else {
+            screenWidthDeg = room.place.screenWidth ?? Self.defaultScreenWidthDeg
+        }
     }
 
     var formatSummary: String { "\(config.projection.shortLabel) · \(config.stereo.shortLabel)" }
@@ -1441,13 +1619,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         overlay?.showOSD("Screen \(Int(screenWidthDeg))°")
         print("[player] screen size: \(Int(screenWidthDeg))°")
     }
-    // The flat screen sits at ~3 m: per-eye disparity in tan units (half the
-    // IPD over the distance; the UI panel uses 0.021 for ~1.5 m). Nearer than
-    // a real cinema on purpose: 3D movies are mastered for TV-sized screens,
-    // and their background parallax would diverge on a far, huge one
-    static let screenDisparity: Float = 0.0105
-    // The panorama around the flat screen, dimmed like a cinema hall
-    static let screenSurround: Float = 0.3
     // Mipmapped copy of the current frame for the flat screen (see mipmappedVideo)
     private var mipY: MTLTexture?
     private var mipCbCr: MTLTexture?
@@ -1587,17 +1758,25 @@ final class Renderer: NSObject, MTKViewDelegate {
         placeholderCbCr.replace(
             region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: &chroma, bytesPerRow: 4)
 
+        room = Room(device: device)
         super.init()
+    }
 
-        // Decoding the 8K panorama takes a while — don't delay startup.
-        // SRGB=false: the shader works in gamma space, same as with video
-        if let url = Bundle.main.url(forResource: "environment", withExtension: "jpg") {
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                let loader = MTKTextureLoader(device: device)
-                let tex = try? loader.newTexture(URL: url, options: [.SRGB: false])
-                DispatchQueue.main.async { self?.envTexture = tex }
-            }
+    private var lastFollow = 0.0
+
+    // A video that stands still says why: it may have been paused by the page,
+    // or before it was put in VR
+    private var pausedSince: Double?
+    private func notePause(at now: Double) {
+        guard let playing, playing.isPaused, wornState, passthrough?.active != true else {
+            if pausedSince != nil, playing != nil { overlay?.clearPause() }
+            pausedSince = nil
+            return
         }
+        let since = pausedSince ?? now
+        pausedSince = since
+        // Not for the blink between two states
+        if now - since > 0.3, now - since < 6 { overlay?.showPause() } else { overlay?.clearPause() }
     }
 
     private var lastButton = false
@@ -1673,13 +1852,38 @@ final class Renderer: NSObject, MTKViewDelegate {
     // surround brightness (0 — black while the panorama is not loaded yet)
     private func flatScreenParams(_ flat: Bool) -> SIMD4<Float> {
         guard flat else { return SIMD4(1, 1, 0, 0) }
+        let light = room.light(around: sourceTexture != nil)
+        guard sourceTexture != nil else { return SIMD4(0, 0, 0, light) } // surroundings only
         let page = showsPage
         let aspect = PlaybackConfig.flatAspect(
             width: sourceTexture?.width ?? 0, height: sourceTexture?.height ?? 0,
             stereo: page ? .mono : config.stereo)
-        let halfW = tanf((page ? pageWidthDeg : screenWidthDeg) * .pi / 360)
-        return SIMD4(halfW, halfW / aspect, Self.screenDisparity,
-                     envTexture != nil ? Self.screenSurround : 0)
+        let distance = shownDistance ?? screenDistance
+        let halfW = ScreenGeometry.halfWidth(sizeDeg: page ? pageWidthDeg : screenWidthDeg, distance: distance)
+        return SIMD4(halfW, halfW / aspect,
+                     ScreenGeometry.eyeShift(distance: distance, film3D: !page && config.stereo != .mono), light)
+    }
+
+    // The screen glides to where it was put
+    private func followScreen(dt: Float) {
+        let step = 1 - expf(-max(0, min(0.1, dt)) * 14)
+        shownYaw += (screenYaw - shownYaw) * step
+        shownPitch = (shownPitch ?? screenPitch) + (screenPitch - (shownPitch ?? screenPitch)) * step
+        shownDistance = (shownDistance ?? screenDistance) + (screenDistance - (shownDistance ?? screenDistance)) * step
+    }
+
+    // The clock's place (Uniforms.p12): above the right end of the screen, high
+    // up in a 180°/360° video, or in the corner of the view
+    private func clockParams(flat: SIMD4<Float>) -> SIMD4<Float> {
+        guard room.clockTexture != nil, !(passthrough?.active ?? false) else { return .zero }
+        let halfW: Float = 0.1, halfH = halfW * Float(ClockBitmap.height) / Float(ClockBitmap.width)
+        switch room.clock {
+        case .off: return .zero
+        case .view: return SIMD4(2, 0.4, 0.42, halfW * 0.85)
+        case .screen:
+            guard flat.x > 0 else { return SIMD4(1, 0, 0.72, halfW) }
+            return SIMD4(1, max(0, flat.x - halfW), flat.y + halfH + 0.03, halfW)
+        }
     }
 
     // Subtitle plate (Uniforms.p8) and its texture for this frame. The plate
@@ -1816,7 +2020,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 wornRecenterArmed = true
             } else if wornRecenterArmed && now - proxRawSince > 0.4 {
                 didWornRecenter = true
-                tracker.requestRecenter()
+                recenter()
                 reanchorPanel = true
                 print("[player] headset on — scene and panel aligned to gaze")
             }
@@ -1869,7 +2073,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if button && !buttonLongFired && nowBtn - buttonDownTime > 0.8 {
             buttonLongFired = true
             pendingSingleClick = false
-            tracker.requestFullRecenter()
+            recenterFully()
             overlay?.showOSD("Centered on gaze direction")
             print("[player] full recenter (long headset button press)")
         }
@@ -1886,13 +2090,16 @@ final class Renderer: NSObject, MTKViewDelegate {
         // A single press fires once a pair can no longer happen
         if pendingSingleClick && nowBtn - lastClickTime > 0.45 {
             pendingSingleClick = false
-            tracker.requestRecenter()
-            print("[player] recenter (headset button)")
+            recenter()
         }
         lastButton = button
 
         updateProximity()
 
+        followScreen(dt: Float(drawStart - lastFollow))
+        lastFollow = drawStart
+        notePause(at: drawStart)
+        room.update()
         overlay?.tick()
         video?.updateTexture()
         web?.update()
@@ -1905,8 +2112,10 @@ final class Renderer: NSObject, MTKViewDelegate {
               let cmd = queue.makeCommandBuffer() else { return }
         // The browser's picture has room for its own smaller copies
         let webTexture = video == nil ? web?.texture : nil
+        // With nothing open the flat mode shows just the surroundings
         let page = showsPage
-        let flat = page || ((video != nil || webTexture != nil) && config.projection == .flat)
+        let open = video?.textureY != nil || webTexture != nil
+        let flat = page || !open || config.projection == .flat
         let sphereMip = !flat && sphereNeedsMip()
         if webTexture != nil, flat || sphereMip {
             web?.makeMipmaps(cmd)
@@ -1923,7 +2132,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         lastPoseTime = poseTime
         tracker.frameLookaheadS = poseLookahead(now: poseTime)
         statLookaheadSum += Double(tracker.frameLookaheadS)
-        let rot = tracker.viewRotation()
+        let rot = tracker.viewRotation(tilted: !flat)
         // Anchor the panel after recenter is applied (viewQuat is already fresh)
         if reanchorPanel {
             reanchorPanel = false
@@ -1964,21 +2173,18 @@ final class Renderer: NSObject, MTKViewDelegate {
             panelInv = rot.transpose
         }
 
-        // With no file open, show the environment panorama: it goes through
-        // the shader's video path as a 360° mono BGRA "video"
-        let env = video == nil && webTexture == nil ? envTexture : nil
-
-        let subtitle = subtitleParams(flat: flat)
+        let screen = flatScreenParams(flat)
+        let subtitle = subtitleParams(flat: flat && open)
         var uni = Uniforms(
             rot: rot,
             panelInv: panelInv,
             calibL: SIMD4(calibration[0], calibration[1], calibration[4], calibration[5]),
             calibR: SIMD4(calibration[2], calibration[3], calibration[6], calibration[7]),
             p0: SIMD4(
-                Float((env != nil ? .equirect360 : page ? .flat : config.projection).rawValue),
-                Float((env != nil || page ? .mono : config.stereo).rawValue),
+                Float((flat ? .flat : config.projection).rawValue),
+                Float((page || !open ? .mono : config.stereo).rawValue),
                 config.fisheyeFovDeg * .pi / 180,
-                env != nil || page ? 1 : config.flipV),
+                page || !open ? 1 : config.flipV),
             p1: SIMD4(gyroW.x, gyroW.y, gyroW.z, scanoutDuration),
             p2: SIMD4(
                 chromaticEnabled ? 1 : 0,
@@ -1989,31 +2195,35 @@ final class Renderer: NSObject, MTKViewDelegate {
                 Float((overlay?.active ?? false) ? overlay!.cursorV : -10)),
             p3: SIMD4(panelCenter.x, panelCenter.y, panelHalf.x, panelHalf.y),
             p4: SIMD4(
-                video?.textureY != nil || webTexture != nil || env != nil ? 1 : 0,
+                open ? 1 : 0,
                 (video?.fullRange ?? false) ? 1 : 0,
                 (video?.bt2020 ?? false) ? 1 : 0,
-                video?.isBGRA ?? false || webTexture != nil || env != nil ? 1 : 0),
+                video?.isBGRA ?? false || webTexture != nil ? 1 : 0),
             p5: SIMD4(
                 (passthrough?.gotFrame ?? false) ? 1 : 0,
                 (passthrough?.fovDeg ?? 150) * .pi / 180,
                 passthrough?.brightness ?? 1.6,
                 Float(passthrough?.source.rawValue ?? 0)),
-            p6: SIMD4(passthrough?.convergence ?? 0, env != nil || page ? 0 : config.depth,
+            p6: SIMD4(passthrough?.convergence ?? 0, page || !open ? 0 : config.depth,
                       sphereMip ? 1 : 0, cubicLuma ? 1 : 0),
-            p7: flatScreenParams(flat),
+            p7: screen,
             p8: subtitle.params,
-            p9: page ? SIMD4(1, web!.cursorUV.x, web!.cursorUV.y, 0) : .zero)
+            p9: page && overlay?.pageWithMouse != nil ? SIMD4(1, web!.cursorUV.x, web!.cursorUV.y, 0) : .zero,
+            p10: SIMD4(cosf(shownYaw), sinf(shownYaw), cosf(shownPitch ?? 0), sinf(shownPitch ?? 0)),
+            p11: SIMD4(room.forward, open ? room.shine : 0, flat ? 0 : stepForward, flat ? 0 : room.lightBehindVideo),
+            p12: clockParams(flat: flat ? screen : .zero))
 
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBytes(&uni, length: MemoryLayout<Uniforms>.stride, index: 0)
         enc.setFragmentBuffer(lutBuffer, offset: 0, index: 1)
-        enc.setFragmentTexture(flatFrame?.y ?? video?.textureY ?? env ?? placeholderY, index: 0)
+        enc.setFragmentTexture(flatFrame?.y ?? video?.textureY ?? placeholderY, index: 0)
         enc.setFragmentTexture(overlay?.texture ?? placeholderY, index: 1)
         enc.setFragmentTexture(flatFrame?.cbcr ?? video?.textureCbCr ?? placeholderCbCr, index: 2)
         enc.setFragmentTexture(passthrough?.textureL ?? placeholderY, index: 3)
         enc.setFragmentTexture(passthrough?.textureR ?? placeholderY, index: 4)
-        enc.setFragmentTexture(envTexture ?? placeholderY, index: 5)
+        enc.setFragmentTexture(room.texture ?? placeholderY, index: 5)
         enc.setFragmentTexture(subtitle.texture ?? placeholderY, index: 6)
+        enc.setFragmentTexture(room.clockTexture ?? placeholderY, index: 7)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
         // Ground truth for the pose lookahead: when the frame really hit the
@@ -2126,8 +2336,7 @@ final class PlayerView: MTKView {
         case 49: // Space
             togglePause()
         case 15: // R
-            r.tracker.requestRecenter()
-            print("[player] recenter")
+            r.recenter()
         case 3: // F
             cycleProjection()
         case 5: // G
@@ -2230,6 +2439,7 @@ final class PlayerView: MTKView {
             return
         }
         r.config.fisheyeFovDeg += delta
+        r.overlay?.showOSD("Fisheye \(Int(r.config.fisheyeFovDeg))°")
         if r.config.projection == .fisheye {
             print("[player] fisheye FOV: \(r.config.fisheyeFovDeg)°")
         } else {
@@ -2238,33 +2448,12 @@ final class PlayerView: MTKView {
     }
 
     private func changeVolume(by delta: Float) {
-        guard let video = renderer?.video else {
-            if let r = renderer, let web = r.web, r.playing != nil {
-                let volume = web.changeVolume(by: Double(delta))
-                r.overlay?.showOSD("Volume \(Int((volume * 100).rounded()))%")
-            }
-            return
-        }
-
-        // First adjust the headset's USB audio hardware volume, if present
-        if let current = video.deviceVolume() {
-            let target = max(0, min(1, current + delta))
-            if video.setDeviceVolume(target) {
-                // The system remembers a device's own volume — nothing to save
-                video.player.volume = 1
-                let percent = Int((target * 100).rounded())
-                renderer?.overlay?.showOSD("Volume \(percent)%")
-                print("[player] headset volume (hardware): \(percent)%")
-                return
-            }
-        }
-
-        let p = video.player
-        p.volume = max(0, min(1, p.volume + delta))
-        let percent = Int((p.volume * 100).rounded())
-        UserDefaults.standard.set(p.volume, forKey: "volume")
-        renderer?.overlay?.showOSD("Volume \(percent)%")
-        print("[player] player volume: \(percent)%")
+        guard let r = renderer else { return }
+        // Whole steps of 5%
+        r.setVolume(((r.volume + delta) * 20).rounded() / 20)
+        let percent = Int((r.volume * 100).rounded())
+        r.overlay?.showOSD("Volume \(percent)%")
+        print("[player] volume: \(percent)%")
     }
 
     private func seek(by seconds: Double) {
@@ -2299,48 +2488,78 @@ final class PlayerView: MTKView {
         print("[player] stereo: \(next.label)")
     }
 
+    // The right button takes hold of what is seen: the flat screen moves in its
+    // surroundings, a 180°/360° scene tilts
     override func rightMouseDragged(with event: NSEvent) {
         guard let r = renderer else { return }
-        // "Grab" the scene: drag the image along with the cursor
-        r.tracker.addManualRotation(dxPx: event.deltaX, dyPx: event.deltaY)
+        if r.showsScreen {
+            r.moveScreen(dx: event.deltaX, dy: event.deltaY)
+        } else {
+            r.tracker.addManualRotation(dxPx: event.deltaX, dyPx: event.deltaY)
+        }
         r.overlay?.markActivity()
     }
 
-    private var scrollAccum = 0.0
+    private var wheelRest = 0.0
 
     override func scrollWheel(with event: NSEvent) {
-        // File list scrolling. The touchpad sends a stream of tiny deltas and
-        // adds inertial "coasting" after fingers lift — that would fling the
-        // list dozens of rows, so the momentum phase is skipped and deltas
-        // accumulate up to a whole row
-        if let web = renderer?.web, web.hasPointer {
+        guard let r = renderer, let overlay = r.overlay else { return }
+        // With the right button (or Shift) held: nearer and farther
+        let moving = NSEvent.pressedMouseButtons & 0x2 != 0 || event.modifierFlags.contains(.shift)
+        if !moving, let web = overlay.pageWithMouse {
             web.scroll(event)
             return
         }
-        if event.momentumPhase != [] {
-            return
+        // The touchpad goes on scrolling after the fingers lift: that part would
+        // fling a list dozens of rows, or the screen away
+        if event.momentumPhase != [] { return }
+        // Shift turns the wheel sideways
+        let delta = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) ? event.scrollingDeltaY : event.scrollingDeltaX
+        let steps = Wheel.steps(delta: delta, precise: event.hasPreciseScrollingDeltas, rest: &wheelRest)
+        guard steps != 0 else { return }
+        overlay.markWheel()
+        if moving {
+            r.changeDistance(steps: steps)
+        } else if overlay.showsList {
+            overlay.scrollPicker(rows: -steps)
+        } else if r.playing != nil {
+            r.turnWheel(steps: steps)
         }
-        // Touchpad deltas are "precise" and much smaller than a wheel click
-        scrollAccum += event.scrollingDeltaY / (event.hasPreciseScrollingDeltas ? 28 : 1)
-        while abs(scrollAccum) >= 1 {
-            // Over a film on the flat screen the wheel moves it closer or away
-            if let r = renderer, r.playing != nil, r.config.projection == .flat, r.overlay?.showsList != true {
-                r.changeScreenSize(by: scrollAccum > 0 ? 3 : -3)
-            } else {
-                renderer?.overlay?.scrollPicker(rows: scrollAccum > 0 ? -1 : 1)
-            }
-            scrollAccum -= scrollAccum > 0 ? 1 : -1
+    }
+
+    // The wheel pressed: straight ahead again. The side buttons: a page back and
+    // forward, or 15 s in a video
+    override func otherMouseDown(with event: NSEvent) {
+        guard let r = renderer, let overlay = r.overlay else { return }
+        overlay.markActivity()
+        switch (event.buttonNumber, overlay.pageWithMouse) {
+        case (2, _):
+            r.recenter()
+            overlay.showOSD("Recentered")
+        case (3, let web?): web.goBack()
+        case (4, let web?): web.goForward()
+        case (3, nil): seekShowing(by: -15)
+        case (4, nil): seekShowing(by: 15)
+        default: break
         }
+    }
+
+    private func seekShowing(by seconds: Double) {
+        guard renderer?.playing != nil else { return }
+        seek(by: seconds)
+        renderer?.overlay?.showOSD(seconds < 0 ? "−15 s" : "+15 s")
     }
 
     override func mouseDown(with event: NSEvent) {
         guard let r = renderer, let overlay = r.overlay else { return }
-        if let web = r.web, web.hasPointer {
+        if let web = overlay.pageWithMouse {
             web.mouseDown()
             return
         }
         guard overlay.active else {
+            // Nothing to click on: the click is for the video
             overlay.markActivity()
+            if r.playing != nil, r.passthrough?.active != true { togglePause() }
             return
         }
         if let action = overlay.click() {
@@ -2368,9 +2587,7 @@ final class PlayerView: MTKView {
         case .seekFwd30: seek(by: 30)
         case .volDown: changeVolume(by: -0.05)
         case .volUp: changeVolume(by: 0.05)
-        case .recenter:
-            r.tracker.requestRecenter()
-            print("[player] recenter")
+        case .recenter: r.recenter()
         case .cycleProjection: cycleProjection()
         case .cycleStereo: cycleStereo()
         case .seekFraction(let f):
@@ -2441,6 +2658,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // `--web <address>`, and what to do there (automated checks)
     var startWeb: String?
     var webScript: String?
+    var startPlace: String?
+    var checkPanel: (page: String, file: URL)?
 
     init(videoURL: URL?, site: URL? = nil, playFirst: Bool = false) {
         self.videoURL = videoURL
@@ -2515,6 +2734,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.open(video, from: site)
         }
         overlay.onOpenWeb = { [weak self] in self?.openWeb(nil) }
+        renderer.room.onMessage = { [weak renderer] text, seconds in renderer?.overlay?.showOSD(text, duration: seconds) }
+        renderer.room.onChange = { [weak renderer] in renderer?.overlay?.roomChanged() }
+        renderer.room.onArrival = { [weak renderer] place in renderer?.settle(in: place) }
+        if let id = startPlace { renderer.room.choose(Place.named(id)) }
+        if let checkPanel {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak renderer] in
+                renderer?.overlay?.showForCheck(checkPanel.page, to: checkPanel.file)
+            }
+        }
         overlay.onWindowLevelRequest = { [weak self] onTop in
             onTop ? self?.hideAccessHelper() : self?.showAccessHelper()
         }
@@ -2807,7 +3035,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         addRow("Vertical flip", id: "flip", key: "V")
         addRow("Stereo depth", id: "depth", key: ", / .")
         addRow("Fisheye FOV", id: "fov", key: "+ / −")
-        addRow("Screen size (flat)", id: "screen", key: "wheel · + / −")
+        addRow("Screen (flat)", id: "screen", key: "wheel")
+        addRow("Place", id: "place", key: "panel in headset")
         addRow("Undo picture changes", id: "auto", key: "A")
         addHeader("Cameras (passthrough)")
         addRow("Mode", id: "pt", key: "B · double Fn")
@@ -2893,18 +3122,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 dur = Self.timeText(item.duration.seconds)
             }
             set("pos", "\(pos) / \(dur) · \(v.player.rate == 0 ? "paused" : "playing")")
-            set("vol", v.deviceVolume().map { "\(Int($0 * 100))% (headset)" }
-                ?? "\(Int(v.player.volume * 100))%")
         } else if let web = r.web {
             set("file", web.title.isEmpty ? "web browser" : web.title)
             set("pos", web.video == nil ? "—" : "\(Self.timeText(web.position)) / "
                 + "\(web.length.map(Self.timeText) ?? "--:--") · \(web.isPaused ? "paused" : "playing")")
-            set("vol", web.video.map { "\(Int($0.volume * 100))%" } ?? "—")
         } else {
             set("file", "not open")
             set("pos", "—")
-            set("vol", "—")
         }
+        set("vol", r.playing == nil && r.web == nil ? "—" : "\(Int((r.volume * 100).rounded()))%")
+        HeadsetAudio.noteChanges()
         set("rate", String(format: "%g×", r.playbackRate))
         set("hev1", hev1Candidate != nil ? "press H to retag the file" : "—")
 
@@ -2914,7 +3141,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         set("flip", cfg.flipV < 0 ? "on" : "off")
         set("depth", cfg.depth == 0 ? "0 (default)" : String(format: "%+.3f", cfg.depth))
         set("fov", String(format: "%.0f°", cfg.fisheyeFovDeg))
-        set("screen", String(format: "%.0f° wide", r.screenWidthDeg))
+        set("screen", String(format: "%.0f° wide, %.1f m away", r.screenWidthDeg, r.screenDistance))
+        set("place", r.room.fetching.map { "fetching \($0.place.name), \(Int($0.progress * 100))%" } ?? r.room.place.name)
         set("auto", r.config == r.detection.config ? "nothing changed" : "changed by hand")
 
         set("bright", "\(Int((HeadsetBrightness.value * 100).rounded()))%")
@@ -3129,6 +3357,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let web = WebBrowser(device: renderer.device, queue: renderer.queue, screen: monitor)
         web.onMessage = { [weak renderer] text, seconds in renderer?.overlay?.showOSD(text, duration: seconds) }
         web.onScreenSize = { [weak renderer] in renderer?.changePageSize(by: $0) }
+        web.onSettings = { [weak renderer] in renderer?.overlay?.openSettings() }
+        web.onBusy = { [weak renderer] busy in renderer?.overlay?.setStickyOSD(busy ? "Loading…" : nil) }
         web.onWatch = { [weak renderer] in renderer?.webVideoShown() }
         web.onClosed = { [weak renderer, weak web] in
             guard let renderer, renderer.web === web else { return }
@@ -3285,6 +3515,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             print("[player] Format from track metadata / frame size: "
                 + "\(renderer.config.projection.label), \(renderer.config.stereo.label)")
         }
+        renderer.stepForward = 0
+        HeadsetAudio.makeAudible()
         renderer.playbackRate = 1.0 // rate is situational; a new file starts at 1×
 
         // Resume from the last position if the file was watched before
@@ -3448,5 +3680,10 @@ let delegate = AppDelegate(videoURL: url, site: argument(after: "--site").flatMa
                            playFirst: args.contains("--play-first"))
 delegate.startWeb = argument(after: "--web")
 delegate.webScript = argument(after: "--web-do")
+delegate.startPlace = argument(after: "--place")
+if let page = argument(after: "--panel"), let file = argument(after: page) {
+    delegate.checkPanel = (page, URL(fileURLWithPath: file))
+}
+Room.standIn = argument(after: "--places-from").flatMap(URL.init(string:))
 app.delegate = delegate
 app.run()

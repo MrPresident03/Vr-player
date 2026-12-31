@@ -100,7 +100,7 @@ private final class LayerPicture {
 // MARK: - The bar above the page
 
 private final class WebBar: NSView, NSTextFieldDelegate {
-    enum Item: CaseIterable { case close, back, forward, reload, home, address, smaller, larger, watch }
+    enum Item: CaseIterable { case close, back, forward, reload, home, address, keyboard, smaller, larger, settings, watch }
 
     let field = NSTextField()
     var onItem: ((Item) -> Void)?
@@ -112,6 +112,7 @@ private final class WebBar: NSView, NSTextFieldDelegate {
     private static let symbols: [Item: String] = [
         .close: "xmark", .back: "chevron.left", .forward: "chevron.right", .reload: "arrow.clockwise",
         .home: "house", .smaller: "minus.magnifyingglass", .larger: "plus.magnifyingglass",
+        .keyboard: "keyboard", .settings: "gearshape.fill",
     ]
     private var rects: [Item: CGRect] = [:]
 
@@ -126,9 +127,10 @@ private final class WebBar: NSView, NSTextFieldDelegate {
         }
         let watch = 176.0
         rects[.watch] = CGRect(x: frame.width - 8 - watch, y: y, width: watch, height: h)
-        rects[.larger] = CGRect(x: frame.width - 8 - watch - 54, y: y, width: 48, height: h)
-        rects[.smaller] = CGRect(x: frame.width - 8 - watch - 108, y: y, width: 48, height: h)
-        let address = CGRect(x: x, y: y, width: rects[.smaller]!.minX - 6 - x, height: h)
+        for (i, item) in [Item.settings, .larger, .smaller, .keyboard].enumerated() {
+            rects[item] = CGRect(x: frame.width - 8 - watch - 54 * Double(i + 1), y: y, width: 48, height: h)
+        }
+        let address = CGRect(x: x, y: y, width: rects[.keyboard]!.minX - 6 - x, height: h)
         rects[.address] = address
 
         field.font = .systemFont(ofSize: 18)
@@ -251,6 +253,9 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
     var onClosed: (() -> Void)?
     var onMessage: ((String, Double) -> Void)?
     var onScreenSize: ((Float) -> Void)?
+    var onSettings: (() -> Void)?
+    // The watched video is waiting for data
+    var onBusy: ((Bool) -> Void)?
 
     private let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -258,6 +263,7 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
     private var host = NSView(frame: CGRect(origin: .zero, size: WebBrowser.size))
     private let bar = WebBar(frame: CGRect(x: 0, y: WebBrowser.pageSize.height, width: WebBrowser.pageSize.width,
                                          height: WebBrowser.barHeight))
+    private let keyboard = WebKeyboard(frame: CGRect(x: 0, y: 0, width: WebBrowser.pageSize.width, height: WebKeyboard.height))
     private let configuration = WKWebViewConfiguration()
     // The last one is in front: a page's pop-up windows open over it
     private var pages: [WKWebView] = []
@@ -297,6 +303,9 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
         window.onShortcut = { [weak self] in self?.shortcut($0) ?? false }
         host.wantsLayer = true
         host.addSubview(bar)
+        keyboard.isHidden = true
+        keyboard.onKey = { [weak self] in self?.typeKey($0) }
+        host.addSubview(keyboard)
         window.contentView = host
 
         configuration.preferences.isElementFullscreenEnabled = true
@@ -319,6 +328,7 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
         bar.onItem = { [weak self] in self?.perform($0) }
         bar.onAddress = { [weak self] text in
             guard let self, let url = WebAddress.destination(for: text) else { return }
+            self.showKeyboard(false)
             self.open(url)
         }
         addPage(configuration)
@@ -404,7 +414,7 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
     private func updateBar() {
         guard !closed else { return }
         var enabled: Set<WebBar.Item> = [.close, .address]
-        if inHeadset { enabled.formUnion([.smaller, .larger]) }
+        if inHeadset { enabled.formUnion([.smaller, .larger, .keyboard, .settings]) }
         if page.canGoBack || pages.count > 1 || !isOnStartPage { enabled.insert(.back) }
         if page.canGoForward { enabled.insert(.forward) }
         if !isOnStartPage { enabled.formUnion([.reload, .home]) }
@@ -426,12 +436,18 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
         case .home: open(nil)
         case .smaller: onScreenSize?(-5)
         case .larger: onScreenSize?(5)
+        case .keyboard: showKeyboard(keyboard.isHidden)
+        case .settings: onSettings?()
         case .watch: watch()
         case .address: break
         }
     }
 
-    private func goBack() {
+    func goForward() {
+        if page.canGoForward { page.goForward() }
+    }
+
+    func goBack() {
         if page.canGoBack {
             page.goBack()
         } else if pages.count > 1 {
@@ -509,6 +525,7 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
             HeadsetAudio.giveBackOutput()
         }
         bar.hovered = nil
+        showKeyboard(false)
         tellFrames("__vrplayer.mode(\(on))")
         updateBar()
     }
@@ -516,6 +533,15 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
     // Once a renderer has had the window's layers, the window itself stays blank.
     // Below a new parent view it shows them again
     private func renewHost() {
+        // Out of its window for a moment, a page may pause its video
+        let wasPlaying = video.map { !$0.paused && !$0.ended } ?? false
+        defer {
+            if wasPlaying {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    MainActor.assumeIsolated { self?.control("play") }
+                }
+            }
+        }
         host.layer.map(LayerPicture.restore)
         let new = NSView(frame: host.frame)
         new.wantsLayer = true
@@ -552,6 +578,8 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
     // Once a frame, before the frame is encoded
     func update() {
         guard !closed else { return }
+        keyboard.update()
+        noteWaiting()
         guard let next = pending else {
             current?.update()
             return
@@ -572,6 +600,23 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
         } else if changed {
             window.makeKey()
             onPage?()
+        }
+    }
+
+    // The picture standing still for want of data says so
+    private var waitingSince: Double?
+    private var saysBusy = false
+    private func noteWaiting() {
+        let now = CACurrentMediaTime()
+        if state == .watching, video?.waiting == true, video?.paused == false {
+            waitingSince = waitingSince ?? now
+        } else {
+            waitingSince = nil
+        }
+        let busy = waitingSince.map { now - $0 > 0.8 } ?? false
+        if busy != saysBusy {
+            saysBusy = busy
+            onBusy?(busy)
         }
     }
 
@@ -632,8 +677,15 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
     }
 
     private func tell(_ frame: Frame, _ script: String) {
-        page.evaluateJavaScript(script, in: frame.info, in: .page) { result in
-            if case .failure(let error) = result { print("[web] \(script): \(error.localizedDescription)") }
+        page.evaluateJavaScript(script.replacingOccurrences(of: "__vrplayer.", with: "window.__vrplayer?."),
+                                in: frame.info, in: .page) { [weak self] result in
+            // The frame has gone from the page
+            guard case .failure = result else { return }
+            MainActor.assumeIsolated {
+                guard let self, let name = self.frames.first(where: { $0.value.info === frame.info })?.key,
+                      name != self.watchedFrame, !frame.isTop else { return }
+                self.frames[name] = nil
+            }
         }
     }
 
@@ -669,9 +721,22 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
             guard name == watchedFrame, let width = body["width"] as? Int, let height = body["height"] as? Int,
                   (2...8192).contains(width), (2...8192).contains(height) else { return }
             print("[web] video in the page: \(width)×\(height), \(body["kind"] as? String ?? "")")
+            showKeyboard(false)
+            // It was asked for: a video that stands still looks like a fault
+            if video?.paused == true, target == .page { play(rate: 1) }
             startPicture(.watching, width: width, height: height)
         case "fullscreen":
             watch()
+        case "stuck":
+            print("[web] the picture stood still while the video played on: started it again")
+        case "typing":
+            // Only after a click: pages put the cursor in fields by themselves
+            let wanted = body["on"] as? Bool ?? false
+            if wanted, CACurrentMediaTime() - lastClick.time < 1.5 {
+                showKeyboard(true)
+            } else if !wanted, !bar.isTyping {
+                showKeyboard(false)
+            }
         case "failed":
             guard name == watchedFrame else { return }
             print("[web] can't paint the video: \((body["why"] as? String ?? "").prefix(200))")
@@ -689,6 +754,10 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
     private func videoChanged() {
         let before = video
         video = mainFrame?.1.video
+        if let before, let video, before.id == video.id,
+           before.muted != video.muted || abs(before.volume - video.volume) > 0.01 {
+            print("[web] page volume \(Int(video.volume * 100))%\(video.muted ? ", muted" : "")")
+        }
         if (before == nil) != (video == nil) { updateBar() }
         if let video, before.map({ ($0.id, $0.width, $0.shape, $0.half) != (video.id, video.width, video.shape, video.half) }) ?? true {
             print("[web] video \(video.width)×\(video.height)"
@@ -740,14 +809,20 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
 
     func seek(bySeconds seconds: Double) { seek(toSeconds: position + seconds) }
 
-    // The new volume, 0…1
-    func changeVolume(by delta: Double) -> Double {
-        let now = video?.muted == true ? 0 : video?.volume ?? 1
-        let volume = max(0, min(1, now + delta))
-        control("volume", volume)
+    // The page's own volume, 0…1. Used only where the headset has none itself
+    var pageVolume: Double { video.map { $0.muted ? 0 : $0.volume } ?? 1 }
+
+    func setPageVolume(_ volume: Double) {
+        control("volume", max(0, min(1, volume)))
         video?.volume = volume
         video?.muted = false
-        return volume
+    }
+
+    // A page that is muted or turned all the way down gets its sound back
+    func makeAudible() {
+        guard let video, video.muted || video.volume < 0.05 else { return }
+        print("[web] the page was silent: volume back up")
+        setPageVolume(1)
     }
 
     // MARK: Mouse and keyboard in the headset
@@ -775,9 +850,21 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
         cursor.x = max(0, min(Self.size.width - 1, cursor.x + dx))
         cursor.y = max(0, min(Self.size.height - 1, cursor.y + dy))
         if pressedPage {
-            mouseEvent(.leftMouseDragged).map(page.mouseDragged(with:))
+            // A release that got lost would leave the page dragging, a volume
+            // slider for instance, wherever the mouse goes next
+            if NSEvent.pressedMouseButtons & 0x1 == 0 {
+                _ = mouseUp()
+            } else {
+                mouseEvent(.leftMouseDragged).map(page.mouseDragged(with:))
+                return
+            }
+        }
+        if overKeyboard {
+            keyboard.hover(keyboard.convert(windowPoint, from: nil))
+            bar.hovered = nil
             return
         }
+        keyboard.hover(nil)
         let overBar = cursor.y < Self.barHeight
         bar.hovered = overBar ? bar.item(at: bar.convert(windowPoint, from: nil)) : nil
         guard !overBar, let event = mouseEvent(.mouseMoved) else { return }
@@ -793,8 +880,13 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
 
     func mouseDown() {
         if NSApp.keyWindow !== window { window.makeKeyAndOrderFront(nil) }
+        if overKeyboard {
+            keyboard.press()
+            return
+        }
         guard cursor.y >= Self.barHeight else {
             bar.click(at: bar.convert(windowPoint, from: nil))
+            if bar.isTyping, inHeadset { showKeyboard(true) }
             return
         }
         let now = CACurrentMediaTime()
@@ -809,6 +901,7 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
     // false — the button didn't go down on the page. The release belongs to the
     // page even if the press has already put its video in VR
     func mouseUp() -> Bool {
+        keyboard.release()
         guard pressedPage else { return false }
         pressedPage = false
         mouseEvent(.leftMouseUp, clicks: lastClick.count).map(page.mouseUp(with:))
@@ -818,9 +911,57 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
     // The same scroll, but at the cursor. An event without a window carries its
     // place on the screen, which WebKit reads as the place in the window
     func scroll(_ event: NSEvent) {
-        guard cursor.y >= Self.barHeight, let copy = event.cgEvent?.copy() else { return }
+        guard cursor.y >= Self.barHeight, !overKeyboard, let copy = event.cgEvent?.copy() else { return }
         copy.location = CGPoint(x: windowPoint.x, y: NSScreen.screens[0].frame.height - windowPoint.y)
         NSEvent(cgEvent: copy).map(page.scrollWheel(with:))
+    }
+
+    // MARK: The keyboard for the mouse
+
+    private var overKeyboard: Bool { !keyboard.isHidden && windowPoint.y < WebKeyboard.height }
+
+    private func showKeyboard(_ on: Bool) {
+        guard keyboard.isHidden == on else { return }
+        keyboard.isHidden = !on
+        keyboard.reset()
+        guard on else {
+            page.evaluateJavaScript("window.__vrplayer?.settle()", in: nil, in: .page)
+            return
+        }
+        host.addSubview(keyboard) // over a page opened since
+        // The field may be under it
+        let free = Self.pageSize.height - WebKeyboard.height
+        page.evaluateJavaScript("window.__vrplayer?.reveal(\(free))", in: nil, in: .page)
+    }
+
+    private func typeKey(_ key: WebKeyboard.Key) {
+        switch key {
+        case .hide: showKeyboard(false)
+        case .text(let character): press(character)
+        case .space: press(" ")
+        case .word(let word): word.forEach { press($0) }
+        case .delete: press(code: 51, "\u{7F}")
+        case .left: press(code: 123, "\u{F702}")
+        case .right: press(code: 124, "\u{F703}")
+        case .enter:
+            press(code: 36, "\r")
+            showKeyboard(false)
+        case .shift, .symbols: break
+        }
+    }
+
+    private func press(_ character: Character) {
+        guard let key = KeyCodes.key(for: character) else { return }
+        press(code: key.code, String(character), shift: key.shift)
+    }
+
+    private func press(code: UInt16, _ text: String, shift: Bool = false) {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            NSEvent.keyEvent(with: type, location: .zero, modifierFlags: shift ? .shift : [],
+                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                             context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false,
+                             keyCode: code).map { window.sendEvent($0) }
+        }
     }
 
     func ownsKeys(_ event: NSEvent) -> Bool {
@@ -829,6 +970,7 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
 
     // A key pressed while the page is up: true — taken care of
     func takeKey(_ event: NSEvent) -> Bool {
+        showKeyboard(false) // the real one is at hand
         if let answer = pendingQuestion {
             guard event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 53 else { return true }
             pendingQuestion = nil
@@ -944,6 +1086,21 @@ final class WebBrowser: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDe
                 case "move": moveCursor(dx: (numbers.first ?? 0) - cursor.x, dy: (numbers.last ?? 0) - cursor.y)
                 case "click": mouseDown(); _ = mouseUp()
                 case "watch": watch()
+                case "tap": // keys on the headset's keyboard: letters, or its special keys by name
+                    let special: [String: WebKeyboard.Key] = ["enter": .enter, "shift": .shift, "delete": .delete,
+                                                              "hide": .hide, "space": .space, "symbols": .symbols]
+                    let taps: [WebKeyboard.Key] = words.dropFirst().flatMap { word -> [WebKeyboard.Key] in
+                        if let key = special[word] { return [key] }
+                        return word.map { .text($0) }
+                    }
+                    for key in taps {
+                        guard let at = keyboard.middle(of: key) else { print("[check] no key \(key)"); continue }
+                        let inWindow = keyboard.convert(at, to: nil)
+                        moveCursor(dx: inWindow.x - cursor.x, dy: Self.size.height - inWindow.y - cursor.y)
+                        mouseDown()
+                        _ = mouseUp()
+                    }
+                case "settings": onSettings?()
                 case "off", "on": setInHeadset(words[0] == "on")
                 case "type", "key":
                     for (code, text) in words[0] == "key" ? [(UInt16(numbers.first ?? 0), "")]
