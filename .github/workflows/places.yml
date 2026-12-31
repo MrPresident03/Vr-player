@@ -1,0 +1,98 @@
+# Renders the player's own places (places/*.py) and puts them into the release
+# "places-1", from where the app fetches them. Runs only when the branch "places"
+# is pushed, or by hand
+name: Places
+on:
+  push:
+    branches: [places]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: places
+  cancel-in-progress: true
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      strips: ${{ steps.plan.outputs.strips }}
+      places: ${{ steps.plan.outputs.places }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'P'
+          import json
+          want = json.load(open('places/plan.json'))
+          w, n = want['width'], want['strips']
+          rows = w // 2 // n
+          print('strips=' + json.dumps([{'place': p, 'row': k * rows, 'rows': rows, 'width': w} for p in want['places'] for k in range(n)]))
+          print('places=' + json.dumps(want['places']))
+          P
+      - name: Maps and models
+        run: |
+          mkdir -p materials/maps materials/models
+          git clone -q --filter=blob:none --no-checkout --depth 1 https://github.com/nasa/NASA-3D-Resources.git nasa
+          cd nasa
+          I="Images and Textures" M="3D Models"
+          git checkout -q HEAD -- "$I/Earth (B)" "$I/Jupiter - Io (A)" "$I/Jupiter - Europa" "$M/Apollo Lunar Module" "$M/Juno (A)" "$M/Cassini-Huygens (A)"
+          cp "$I/Earth (B)/Earth (B).tif" ../materials/maps/earth-apollo10.tif
+          cp "$I/Jupiter - Io (A)/Jupiter - Io (A).tif" ../materials/maps/io.tif
+          cp "$I/Jupiter - Europa/Jupiter - Europa.tif" ../materials/maps/europa.tif
+          cd ..
+          git clone -q --filter=blob:none --no-checkout --depth 1 https://github.com/CelestiaProject/CelestiaContent.git cel
+          (cd cel && git checkout -q HEAD -- textures/hires/jupiter.jpg textures/hires/saturn.jpg && cp textures/hires/jupiter.jpg textures/hires/saturn.jpg ../materials/maps/)
+          mkdir gl && cp places/unpack.mjs gl/ && cd gl && npm init -y >/dev/null
+          npm i --silent @gltf-transform/core@4 @gltf-transform/extensions@4 draco3d@1
+          node unpack.mjs ../materials/models "../nasa/$M/Apollo Lunar Module/Apollo Lunar Module.glb" "../nasa/$M/Juno (A)/Juno (A).glb" "../nasa/$M/Cassini-Huygens (A)/Cassini-Huygens (A).glb"
+      - uses: actions/upload-artifact@v4
+        with: { name: materials, path: materials, retention-days: 1 }
+  strip:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        it: ${{ fromJson(needs.plan.outputs.strips) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.13', cache: pip, cache-dependency-path: places/requirements.txt }
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libsm6 libgl1 libegl1 libxxf86vm1 libxfixes3 >/dev/null
+          pip install -q -r places/requirements.txt
+      - uses: actions/download-artifact@v4
+        with: { name: materials, path: materials }
+      - name: Render
+        env:
+          MAPS: ${{ github.workspace }}/materials/maps
+          MODELS: ${{ github.workspace }}/materials/models
+        run: |
+          cd places && python render.py strip ${{ matrix.it.place }} ${{ matrix.it.row }} ${{ matrix.it.rows }} /tmp/strip.npz ${{ matrix.it.width }} | grep -vE '^(Fra|Saved)' | tail -40
+          test -s /tmp/strip.npz && mv /tmp/strip.npz "../${{ matrix.it.place }}-${{ matrix.it.row }}.npz"
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.it.place }}-${{ matrix.it.row }}", path: "*.npz", retention-days: 2, compression-level: 0 }
+  join:
+    needs: [plan, strip]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        place: ${{ fromJson(needs.plan.outputs.places) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: "${{ matrix.place }}-*", merge-multiple: true, path: strips }
+      - name: Join and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pip install -q --break-system-packages numpy pillow
+          python3 places/render.py join ${{ matrix.place }}.jpg strips/*.npz
+          ls -la *.jpg
+          TAG=$(python3 -c "import json; print(json.load(open('places/plan.json'))['release'])")
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --latest=false --title "Places" --notes "360° pictures for the player, made by places/*.py. The app fetches them; there is nothing to install here."
+          gh release upload "$TAG" ${{ matrix.place }}.jpg --clobber
