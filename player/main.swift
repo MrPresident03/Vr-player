@@ -366,7 +366,10 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                     float3 shine = sample_video(videoY, videoCbCr, smpMip, layout_uv(near, stereo, eye), blur,
                                                 uni.p4, false);
                     float far = length(beside);
-                    around += photo * shine * uni.p11.y / (1.0 + 2.2 * far * far);
+                    // In our own places only what is near and low catches it: no
+                    // screen lights up a planet or a mountain
+                    float reach = uni.p11.z > 0.5 ? 1.0 - smoothstep(-0.22, -0.04, w.y) : 1.0;
+                    around += photo * shine * uni.p11.y * reach / (1.0 + 2.2 * far * far);
                 }
             }
             if (cover > 0.0 && hasVideo && suv.x >= 0.0 && suv.x <= 1.0) {
