@@ -1620,6 +1620,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     let placeholderY: MTLTexture
     private(set) lazy var subtitleBitmap = SubtitleBitmap(device: device)
     let placeholderCbCr: MTLTexture
+    let placeholderColours: MTLTexture
     // The surroundings and the clock
     let room: Room
     let tracker = HeadTracker()
