@@ -153,6 +153,8 @@ has place-film "\\[room\\] Cinema, 4096×2048"
 has place-missing "can't fetch Lake pier: answer 404"
 has ai-test "\\[ai\\] done: Small_180_SBS AI test.mp4"
 has ai-test "half-equirect 180°, stereo SBS"
+has ai-test "ready after"
+has ai-test "ms per square"
 if [[ ai-test =~ ^($ONLY) ]]; then
 	made="work/Small_180_SBS AI test.mp4"
 	size=$(ffprobe -v error -select_streams v -count_frames -show_entries stream=codec_name,width,height,nb_read_frames -of csv=p=0 "$made" || true)

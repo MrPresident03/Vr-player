@@ -84,7 +84,11 @@ final class AITest {
         lock.withLock { stopWanted = true }
         if wait {
             onFinish = nil
-            queue.sync {}
+            // Not for ever: loading the network can't be interrupted
+            let done = DispatchSemaphore(value: 0)
+            queue.async { done.signal() }
+            _ = done.wait(timeout: .now() + 3)
+            try? FileManager.default.removeItem(at: part)
         }
     }
 
@@ -117,8 +121,7 @@ final class AITest {
         print(String(format: "[ai] %@: %d×%d, %.1f fps, %.1f s from %.1f s, to %d×%d",
                      source.lastPathComponent, width, height, fps, seconds, from, outWidth, outHeight))
 
-        let network = try Network()
-        try checkStop()
+        let network = try Network(checkStop)
 
         try? FileManager.default.removeItem(at: part)
         let writer = try AVAssetWriter(url: part, fileType: .mp4)
@@ -281,12 +284,27 @@ final class AITest {
         private let compiled: URL
         private var pool: CVPixelBufferPool?
 
-        init() throws {
+        // What has finished loading, and in which order
+        private final class Ready: @unchecked Sendable {
+            private let lock = NSLock()
+            private var models: [(name: String, model: MLModel)] = [], failures = 0
+            func add(_ name: String, _ model: MLModel) { lock.withLock { models.append((name, model)) } }
+            func fail() { lock.withLock { failures += 1 } }
+            var first: (name: String, model: MLModel)? { lock.withLock { models.first } }
+            var failed: Int { lock.withLock { failures } }
+        }
+
+        // Making a network ready for a chip can take macOS very long: on the owner's
+        // M6 the neural engine was not ready after three minutes. So the chips race,
+        // and the plain processor joins in if none of them gets there
+        init(_ checkStop: () throws -> Void) throws {
             guard let package = Bundle.main.url(forResource: "Upscale", withExtension: "mlpackage") else {
                 throw Failure.failed("the network is missing")
             }
+            let began = Date()
             let compiled = try MLModel.compileModel(at: package)
             self.compiled = compiled
+            print(String(format: "[ai] network prepared in %.1f s", Date().timeIntervalSince(began)))
             CVPixelBufferPoolCreate(nil, nil, [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                 kCVPixelBufferWidthKey as String: AITest.square,
@@ -294,28 +312,47 @@ final class AITest {
                 kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]
             ] as CFDictionary, &pool)
 
-            // The neural engine leaves the graphics to the headset; it is given up
-            // only if it is much slower. Both times are worth knowing
-            func load(_ units: MLComputeUnits) throws -> MLModel {
-                let how = MLModelConfiguration()
-                how.computeUnits = units
-                return try MLModel(contentsOf: compiled, configuration: how)
-            }
-            func speed(_ model: MLModel, _ picture: CVPixelBuffer?) -> Double {
-                guard let picture else { return .infinity }
+            let ready = Ready()
+            func race(_ name: String, _ units: MLComputeUnits) {
+                guard let picture = Self.square(from: pool) else { return ready.fail() }
                 let one = Input(picture: picture)
-                guard (try? model.prediction(from: one)) != nil else { return .infinity } // warming up
-                let many = MLArrayBatchProvider(array: Array(repeating: one, count: 4))
-                let began = Date()
-                guard (try? model.predictions(from: many, options: MLPredictionOptions())) != nil else { return .infinity }
-                return Date().timeIntervalSince(began) / 4
+                // A thread of its own, as it may never come back
+                let thread = Thread {
+                    do {
+                        let how = MLModelConfiguration()
+                        how.computeUnits = units
+                        let model = try MLModel(contentsOf: compiled, configuration: how)
+                        _ = try model.prediction(from: one)
+                        print(String(format: "[ai] %@ ready after %.1f s", name, Date().timeIntervalSince(began)))
+                        ready.add(name, model)
+                    } catch {
+                        print("[ai] \(name): \(error.localizedDescription)")
+                        ready.fail()
+                    }
+                }
+                thread.qualityOfService = .userInitiated
+                thread.stackSize = 8 << 20
+                thread.start()
             }
-            let engine = try load(.cpuAndNeuralEngine), graphics = try load(.cpuAndGPU)
-            let picture = Self.square(from: pool)
-            let a = speed(engine, picture), b = speed(graphics, picture)
-            print(String(format: "[ai] one square: neural engine %.0f ms, graphics %.0f ms", a * 1000, b * 1000))
-            guard min(a, b).isFinite else { throw Failure.failed("the network does not run") }
-            model = a <= 2 * b ? engine : graphics
+            race("graphics", .cpuAndGPU)
+            race("neural engine", .cpuAndNeuralEngine)
+            var started = 2
+            while ready.first == nil {
+                try checkStop()
+                let waited = Date().timeIntervalSince(began)
+                if started == 2, waited > 30 || ready.failed == 2 {
+                    started = 3
+                    race("processor", .cpuOnly)
+                }
+                if ready.failed == started || waited > 240 { throw Failure.failed("the network does not load") }
+                usleep(100_000)
+            }
+            guard let first = ready.first, let picture = Self.square(from: pool) else { throw Failure.failed("the network does not load") }
+            model = first.model
+            let many = MLArrayBatchProvider(array: Array(repeating: Input(picture: picture), count: 4))
+            let start = Date()
+            _ = try model.predictions(from: many, options: MLPredictionOptions())
+            print(String(format: "[ai] with the %@, %.0f ms per square", first.name, Date().timeIntervalSince(start) * 250))
         }
 
         private final class Input: MLFeatureProvider {

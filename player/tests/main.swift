@@ -389,8 +389,8 @@ func display(usual: Int, seconds: Double, hiccups: [Double]) -> (late: Double, m
 let calm = display(usual: 1, seconds: 30, hiccups: [])
 check(calm.late == 1 && calm.missed == 0 && calm.leftOut == 0 && calm.wrong == 0, "a calm display is left alone")
 let uneasy = display(usual: 1, seconds: 60, hiccups: (0..<30).map { 1 + Double($0) * 1.9 })
-check(uneasy.late < 1.05 && uneasy.missed == 30 && uneasy.leftOut == 30 && uneasy.wrong < 160,
-      "after a missed refresh the queue is short again at once, and nothing more is lost \(uneasy)")
+check(uneasy.late < 2.05 && uneasy.missed == 30 && uneasy.leftOut == 29 && uneasy.wrong < 160,
+      "after a missed refresh no more than one frame waits in reserve, and nothing more is lost \(uneasy)")
 let slower = display(usual: 2, seconds: 120, hiccups: [])
 check(slower.leftOut < 20 && slower.missed == slower.leftOut && slower.wrong < 100, "a display that is always later is not fought \(slower)")
 var at90 = FrameQueue(period: 1.0 / 120)

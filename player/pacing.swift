@@ -33,48 +33,20 @@ struct FrameQueue {
     private var skipNext = false
     private var lastSkip = -1e9
 
-    // One frame in reserve hides the moments when the player itself is late
-    private var stalls: [Double] = []
+    // One frame waits in reserve. Without it a frame is seen 8 ms sooner, but on
+    // the owner's Mac mini about one refresh a second then showed nothing new,
+    // however calm the player was; with it, one in several seconds
+    static let reserve = 1
+
+    // How often the player itself was too late since it was last asked, for the log
     private var lastNamed = 0.0
-    // How often that happened since it was last asked, for the log
     private(set) var stallCount = 0
-    // Refreshes that showed nothing new. If there are many for another reason, a
-    // reserve may help too, or may only make everything later: it is tried for a
-    // while, and kept if it does
-    private var missed: [Double] = []
-    private var lastSeen = 0.0
-    private var tried = 0
-    private var trial: (before: Int, ends: Double)?
-    private var decided = 0.0 // until when
-    private static let span = 10.0
 
     init(period: Double) { self.period = period }
 
     mutating func takeStallCount() -> Int {
         defer { stallCount = 0 }
         return stallCount
-    }
-
-    func reserve(at now: Double) -> Int { max(tried, stalls.filter { now - $0 < 5 }.count >= 3 ? 1 : 0) }
-
-    private mutating func weigh(at now: Double) {
-        missed.removeAll { now - $0 > Self.span }
-        if let t = trial {
-            guard now > t.ends else { return }
-            trial = nil
-            tried = missed.count * 5 <= t.before * 3 ? 1 : 0
-            decided = now + 120
-        } else if now > decided {
-            if tried == 1 {
-                // Is it still needed?
-                tried = 0
-                missed = []
-                decided = now + Self.span
-            } else if missed.count >= 8 {
-                tried = 1
-                trial = (missed.count, now + 1.2 * Self.span)
-            }
-        }
     }
 
     // Asked before each frame: leave this one out?
@@ -106,10 +78,7 @@ struct FrameQueue {
 
     // Returns the frame's number
     mutating func drew(named: Double, now: Double) -> Int {
-        if lastNamed > 0, named - lastNamed > 1.5 * period {
-            stalls = stalls.filter { now - $0 < 5 } + [now]
-            stallCount += 1
-        }
+        if lastNamed > 0, named - lastNamed > 1.5 * period { stallCount += 1 }
         lastNamed = named
         let time = expected(named: named, now: now)
         last = time
@@ -122,11 +91,6 @@ struct FrameQueue {
     // The display says when it was seen
     mutating func seen(_ number: Int, at time: Double, now: Double) {
         guard let i = waiting.firstIndex(where: { $0.number == number }) else { return }
-        let refreshes = lastSeen > 0 ? ((time - lastSeen) / period).rounded() : 1
-        lastSeen = time
-        // Longer than that is something else: another window, a new place loading
-        if refreshes > 1, refreshes < 10 { missed += Array(repeating: now, count: Int(refreshes) - 1) }
-        weigh(at: now)
         let frame = waiting[i]
         waiting.removeSubrange(...i)
         let error = ((time - frame.expected) / period).rounded() * period
@@ -156,7 +120,7 @@ struct FrameQueue {
             inVain = 0
             retryAt = now + retryAfter
             retryAfter = min(600, retryAfter * 2)
-        } else if delay > usual + reserve(at: now) {
+        } else if delay > usual + Self.reserve {
             skipNext = true
         }
     }

@@ -3066,6 +3066,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 makeControlWindow()
             }
         }
+        // The preview can be closed, and `window` is still used after that
+        window.isReleasedWhenClosed = false
         NSApp.activate(ignoringOtherApps: true)
 
         // Safety net: catch keys at the application level even if the window
@@ -3483,6 +3485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let helper = NSWindow(
             contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false,
             screen: deskScreen)
+        helper.isReleasedWhenClosed = false
         helper.title = "VR Player — Disk Access"
         helper.level = .floating
 
@@ -3879,7 +3882,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.dockTile.badgeLabel = text
         }
         show("0%")
-        overlay.showOSD("Making the AI test… You can take the headset off", duration: 6)
+        overlay.aiTestLabel = "Stop (loading)"
+        overlay.redrawSoon()
+        overlay.showOSD("Getting the AI test ready… You can take the headset off", duration: 6)
         var told = false
         test.onProgress = { [weak overlay] done, left in
             show("\(Int(done * 100))%")
