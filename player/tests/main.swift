@@ -514,8 +514,8 @@ func looked(_ table: [Float16], _ c: Colour, _ size: Int) -> Colour {
     }
     return sum
 }
-let made = hlg.table()
-check(made.count == 4 * 48 * 48 * 48 && seenColours.allSatisfy { apart(looked(made, asHLG($0), 48), $0) < 0.02 }, "the table gives the same")
+let made = hlg.table(), size = VideoColours.tableSize
+check(made.count == 4 * size * size * size && seenColours.allSatisfy { apart(looked(made, asHLG($0), size), $0) < 0.01 }, "the table gives the same")
 
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

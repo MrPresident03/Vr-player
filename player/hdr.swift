@@ -119,5 +119,6 @@ struct VideoColours: Equatable {
         return all
     }
 
-    static let tableSize = 48
+    // With 48, dark strong colours were up to 3 % off
+    static let tableSize = 80
 }

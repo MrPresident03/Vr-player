@@ -47,7 +47,7 @@ struct Uniforms {
     float4 p1;       // gyro in world axes (xyz) + scanout duration (w), seconds
     float4 p2;       // x: chromatic, y: UI panel visible, zw: cursor (panel texture uv)
     float4 p3;       // panel in tan space: center (xy), half-sizes (zw)
-    float4 p4;       // x: has video, y: full-range YUV, z: BT.2020, w: BGRA frame
+    float4 p4;       // x: has video, y: 1 full-range YUV + 2 for 10 bits, z: BT.2020, w: BGRA frame
     float4 p5;       // x: passthrough on, y: camera FOV (rad), z: brightness, w: camera mode
     float4 p6;       // x: camera convergence, y: 3D depth, + farther (sine of the angle each eye's video is turned by; on the flat screen a part of its width), z: mipmapped sphere video, w: cubic luma
     float4 p7;       // flat screen: half-sizes in tan units (xy), eye disparity (z), background brightness (w)
@@ -166,13 +166,23 @@ static float2 cube_uv(float3 w, int stereo, int eye, float2 texSize) {
 }
 
 // Frames come in native YUV 4:2:0 (a third of the memory of BGRA: critical
-// for 8K) and are converted to RGB here
-static float3 yuv_to_rgb(float y, float2 cbcr, bool fullRange, bool bt2020) {
+// for 8K) and are converted to RGB here. kind: 1 full range, + 2 for 10 bits.
+// Those stand in the upper bits of 16, where colourless is not at 128/255: with
+// the numbers for 8 bits, greys were a little green, and in HDR visibly so
+static float3 yuv_to_rgb(float y, float2 cbcr, float kind, bool bt2020) {
+    bool ten = kind > 1.5;
+    bool fullRange = kind - (ten ? 2.0 : 0.0) > 0.5;
+    float one = ten ? 4.0 : 1.0;
+    float top = ten ? 65535.0 / 64.0 : 255.0;
+    y *= top;
+    cbcr = cbcr * top - 128.0 * one;
     if (!fullRange) {
-        y = (y - 16.0 / 255.0) * (255.0 / 219.0);
-        cbcr = (cbcr - 128.0 / 255.0) * (255.0 / 224.0);
+        y = (y - 16.0 * one) / (219.0 * one);
+        cbcr /= 224.0 * one;
     } else {
-        cbcr -= 0.5;
+        float most = ten ? 1023.0 : 255.0;
+        y /= most;
+        cbcr /= most;
     }
     float3 rgb;
     if (bt2020) {
@@ -285,7 +295,7 @@ static float3 sample_video(texture2d<float> texY, texture2d<float> texCbCr, samp
         yv = crisper(saturate(yv), n, sharp);
     }
     float2 cc = texCbCr.sample(s, uv, level(max(lod - 1.0, 0.0))).rg;
-    return yuv_to_rgb(saturate(yv), cc, p4.y > 0.5, p4.z > 0.5);
+    return yuv_to_rgb(saturate(yv), cc, p4.y, p4.z > 0.5);
 }
 
 // HDR and wide colours: what an ordinary video would have instead (hdr.swift)
@@ -1105,7 +1115,7 @@ struct Uniforms {
     var p1: SIMD4<Float> // gyro in world axes (xyz) + scanout duration, seconds
     var p2: SIMD4<Float> // chromatic, panel visible, cursor uv
     var p3: SIMD4<Float> // panel: center and half-sizes in tan space
-    var p4: SIMD4<Float> // has video, full-range YUV, BT.2020
+    var p4: SIMD4<Float> // has video, full-range YUV (+ 2: 10 bits), BT.2020
     var p5: SIMD4<Float> // passthrough on, camera FOV (rad), brightness, camera mode
     var p6: SIMD4<Float> // camera convergence, eyes' outward turn (sine), mipmapped sphere video, cubic luma
     var p7: SIMD4<Float> // flat screen: half-sizes in tan units, eye disparity, background brightness
@@ -1135,6 +1145,7 @@ final class VideoSource {
     // buffer completion handler
     private(set) var frameRefs: [AnyObject] = []
     private(set) var fullRange = false
+    private(set) var tenBit = false
     private(set) var bt2020 = false
     private(set) var colours = VideoColours()
     private(set) var isBGRA = false
@@ -1465,7 +1476,7 @@ final class VideoSource {
         gotAnyFrame = true
 
         let format = CVPixelBufferGetPixelFormatType(pb)
-        let tenBit = format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        tenBit = format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
         fullRange = format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
             || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
@@ -2477,6 +2488,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         let screen = flatScreenParams(flat)
         let subtitle = subtitleParams(flat: flat && open)
         let colours = colourTable()
+        var yuvKind: Float = 0
+        if let video {
+            if video.fullRange { yuvKind += 1 }
+            if video.tenBit { yuvKind += 2 }
+        }
         var uni = Uniforms(
             rot: rot,
             panelInv: panelInv,
@@ -2498,7 +2514,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             p3: SIMD4(panelCenter.x, panelCenter.y, panelHalf.x, panelHalf.y),
             p4: SIMD4(
                 open ? 1 : 0,
-                (video?.fullRange ?? false) ? 1 : 0,
+                yuvKind,
                 (video?.bt2020 ?? false) ? 1 : 0,
                 video?.isBGRA ?? false || webTexture != nil ? 1 : 0),
             p5: SIMD4(
