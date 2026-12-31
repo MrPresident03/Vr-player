@@ -31,13 +31,22 @@ While you wear the headset the mouse belongs to it. Take the headset off and it 
 |---|---|---|
 | Move | Shows the panel | Moves the pointer |
 | Click | Pause / play | Click |
-| Wheel | Screen size; in a 180°/360° video a step forward or back | Scrolls |
-| Right button + wheel (or Shift + wheel) | Screen nearer or farther | Screen nearer or farther |
+| Wheel | Screen size; in a 180°/360° video the zoom, towards or away from what you look at | Scrolls |
+| Right button + wheel (or Shift + wheel) | Screen nearer or farther; in a 180°/360° video the 3D nearer or farther | Screen nearer or farther |
 | Right button + move | Puts the screen anywhere; tilts a 180°/360° scene | Puts the screen anywhere |
 | Wheel pressed | Recentre | Recentre |
 | Side buttons | −15 s, +15 s | Back, forward |
 
 **Screen…** in the panel has sliders for all of it. Over a web page the panel is behind the gear.
+
+### When a VR video is too close
+
+Some 180° videos are filmed so close that your eyes have to cross. Look at what is too close, then:
+
+1. Turn the **wheel** down to zoom out. That also eases your eyes.
+2. If it still strains, hold the **right button** and turn the wheel down to push the 3D back. A few steps are enough: too many and the far background doubles.
+
+Both have sliders under **Zoom…** in the panel, and both are remembered for each video. **A** undoes them.
 
 ### Places and the clock
 
@@ -63,7 +72,8 @@ Click **🌐 Web** in the headset's panel. The mouse and keyboard then belong to
 | ← → | 15 seconds | G | 3D layout |
 | ↑ ↓ | Volume | R | Recentre |
 | 9 0 | Brightness | J | Subtitles |
-| + − | Screen size (2D and 3D films) | A | Undo all picture changes |
+| + − | Screen size; zoom in 180°/360° | A | Undo all picture changes |
+| , . | 3D closer / farther | | |
 | B | See the room | Esc | Quit |
 
 The log is `~/Library/Logs/VRPlayer.log`.

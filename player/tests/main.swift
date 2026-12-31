@@ -311,6 +311,13 @@ check(abs(ScreenGeometry.eyeShift(distance: 3, film3D: false) - 0.0105) < 1e-6
       && ScreenGeometry.eyeShift(distance: 10, film3D: true) == ScreenGeometry.eyeShift(distance: 3, film3D: true)
       && ScreenGeometry.eyeShift(distance: 10, film3D: false) < 0.004, "eye shift")
 
+let back = SphereView.eye(zoom: 0.5, up: 0, left: 0), down = SphereView.eye(zoom: 2, up: -.pi / 2, left: 0)
+check(abs(back.z - 1) < 1e-5 && abs(back.x) < 1e-5 && abs(down.y + 0.5) < 1e-5 && abs(down.z) < 1e-5,
+      "zoom moves away from, or towards, what was looked at")
+check(SphereView.eye(zoom: 1, up: 0.4, left: 1) == .zero && SphereView.zoom(0.1, whole: true) == 0.55
+      && SphereView.zoom(0.1, whole: false) == 0.35 && SphereView.zoom(9, whole: true) == 3, "limits of the zoom")
+check(SphereView.steps(SphereView.farthest) == 24 && SphereView.steps(SphereView.depth(steps: -3)) == -3, "steps of depth")
+
 func types(_ c: Character, _ code: UInt16, _ shift: Bool) -> Bool {
     KeyCodes.key(for: c).map { $0.code == code && $0.shift == shift } ?? false
 }

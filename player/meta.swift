@@ -113,7 +113,10 @@ enum FormatStore {
         cfg.stereo = stereo
         cfg.fisheyeFovDeg = Float(e["fov"] ?? 190)
         cfg.flipV = (e["flip"] ?? 1) < 0 ? -1 : 1
-        cfg.depth = Float(max(-0.1, min(0.1, e["depth"] ?? 0)))
+        cfg.depth = Float(e["depth"] ?? 0)
+        cfg.zoom = Float(e["zoom"] ?? 1)
+        cfg.zoomUp = Float(e["zoomUp"] ?? 0)
+        cfg.zoomLeft = Float(e["zoomLeft"] ?? 0)
         return cfg
     }
 
@@ -126,6 +129,9 @@ enum FormatStore {
                 "fov": Double(cfg.fisheyeFovDeg),
                 "flip": Double(cfg.flipV),
                 "depth": Double(cfg.depth),
+                "zoom": Double(cfg.zoom),
+                "zoomUp": Double(cfg.zoomUp),
+                "zoomLeft": Double(cfg.zoomLeft),
             ]
             store[video] = entry
         } else {

@@ -95,6 +95,35 @@ enum ScreenGeometry {
     }
 }
 
+// MARK: - Zoom and depth of 180°/360° videos
+
+// The video is on a sphere of radius 1 around the eye. To zoom, the eye moves
+// towards or away from what is looked at: away, it all gets smaller, and the
+// angle the eyes have to cross for something close shrinks with it. Out of a
+// 180° video one can back up right out of the half sphere
+enum SphereView {
+    static func range(whole: Bool) -> ClosedRange<Float> { (whole ? 0.55 : 0.35)...3 }
+
+    // 1 — as filmed
+    static func zoom(_ wanted: Float, whole: Bool) -> Float {
+        let range = range(whole: whole)
+        return max(range.lowerBound, min(range.upperBound, wanted))
+    }
+
+    // Where the eye then is; x right, y up, z backwards, angles in radians
+    static func eye(zoom: Float, up: Float, left: Float) -> SIMD3<Float> {
+        let step = 1 - 1 / zoom // what is one away is then 1/zoom away
+        return SIMD3(-sinf(left) * cosf(up), sinf(up), -cosf(left) * cosf(up)) * step
+    }
+
+    // The depth in steps of a quarter of a degree for each eye, + is farther;
+    // the number itself is in half turns
+    static let depthSteps = -8...24
+    static let nearest = depth(steps: depthSteps.lowerBound), farthest = depth(steps: depthSteps.upperBound)
+    static func depth(steps: Int) -> Float { Float(steps) / 720 }
+    static func steps(_ depth: Float) -> Int { Int((depth * 720).rounded()) }
+}
+
 // MARK: - On-screen keyboard
 
 enum KeyCodes {

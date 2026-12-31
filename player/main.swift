@@ -49,14 +49,15 @@ struct Uniforms {
     float4 p3;       // panel in tan space: center (xy), half-sizes (zw)
     float4 p4;       // x: has video, y: full-range YUV, z: BT.2020, w: BGRA frame
     float4 p5;       // x: passthrough on, y: camera FOV (rad), z: brightness, w: camera mode
-    float4 p6;       // x: camera convergence, y: video stereo depth (fractions of frame), z: mipmapped sphere video, w: cubic luma
+    float4 p6;       // x: camera convergence, y: 3D depth, + farther (sine of the angle each eye's video is turned by; on the flat screen a part of its width), z: mipmapped sphere video, w: cubic luma
     float4 p7;       // flat screen: half-sizes in tan units (xy), eye disparity (z), background brightness (w)
     float4 p8;       // subtitles: x on, y center (tan up), zw half-sizes in tan units
     float4 p9;       // web page: x cursor on, yz its place on the flat screen (uv)
     float4 p10;      // where the flat screen stands: cos/sin of its yaw (left +), cos/sin of its pitch (up +)
     float4 p11;      // surroundings: x part of the panorama straight ahead (u), y light from the screen,
-                     // z step forward inside a 180°/360° video, w their brightness behind a 180° video
+                     // z unused, w their brightness behind a 180° video
     float4 p12;      // clock: x 0 off, 1 in the scene, 2 fixed to the view; yz center, w half width (tan units)
+    float4 p13;      // zoom of a 180°/360° video: where the eye stands (xyz) in the sphere it is on, radius 1
 };
 
 constant float FX = 0.3585564;
@@ -73,14 +74,16 @@ static float2 layout_uv(float2 uv, int stereo, int eye) {
     return uv;
 }
 
-static float2 project_dir(float3 w, int mode, int stereo, int eye, float fovRad, float shift, thread bool &valid) {
+// rim: 1 inside the picture, 0 outside, in between over the last degree
+static float2 project_dir(float3 w, int mode, int stereo, int eye, float fovRad, thread float &rim) {
     float u, v;
-    valid = true;
+    rim = 1.0;
     if (mode == 2) {
         // equidistant fisheye, forward axis -Z
         float cosT = clamp(-w.z, -1.0, 1.0);
         float theta = acos(cosT);
-        if (theta > fovRad * 0.5) { valid = false; return float2(0.0); }
+        rim = saturate((fovRad * 0.5 - theta) / 0.02);
+        if (rim <= 0.0) { return float2(0.0); }
         float2 xy = w.xy;
         float len = length(xy);
         float2 d = len > 1e-6 ? xy / len : float2(0.0);
@@ -92,17 +95,13 @@ static float2 project_dir(float3 w, int mode, int stereo, int eye, float fovRad,
         float lat = asin(clamp(w.y, -1.0, 1.0));
         if (mode == 1) {
             // half-equirect 180°
-            if (fabs(lon) > PI * 0.5) { valid = false; return float2(0.0); }
+            rim = saturate(-w.z / 0.02);
+            if (rim <= 0.0) { return float2(0.0); }
             u = lon / PI + 0.5;
         } else {
             u = lon / (2.0 * PI) + 0.5;
         }
         v = 0.5 - lat / PI;
-    }
-    // Stereo depth: shift the eye images horizontally toward/away from each
-    // other (inside each eye's own frame) to push a too-close scene back
-    if (shift != 0.0) {
-        u = clamp(u + shift, 0.0, 1.0);
     }
     return layout_uv(float2(u, v), stereo, eye);
 }
@@ -311,9 +310,6 @@ fragment float4 fs_main(VSOut in [[stage_in]],
         float3 w = (uni.rot * float4(dir, 0.0)).xyz;
         w = normalize(w + cross(gyroW, w) * rowTime);
 
-        // p6.y — video depth: per-eye shift, mirrored between the eyes;
-        // positive pushes the scene away, zero (default) leaves it untouched
-        float depthShift = stereo == 0 ? 0.0 : (eye == 0 ? uni.p6.y : -uni.p6.y);
         bool valid;
         float3 sampled;
         // The angle one output pixel covers: ~0.000921 of local lens
@@ -333,7 +329,8 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                     float2 inside = (0.5 - fabs(suv - 0.5)) * 2.0 * uni.p7.xy / pixTan;
                     cover = saturate(min(inside.x, inside.y) + 0.5);
                 }
-                suv.x += depthShift;
+                // A 3D film: its pictures shifted instead of turned
+                suv.x += stereo == 0 ? 0.0 : (eye == 0 ? uni.p6.y : -uni.p6.y);
             }
             float2 eyeTex = float2(videoY.get_width(), videoY.get_height());
             if (stereo == 1) {
@@ -378,30 +375,48 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             float2 frameSize = float2(videoY.get_width(), videoY.get_height());
             float2 uv;
             float3 world = w;
-            if (uni.p11.z != 0.0) {
-                // A step forward (or back) inside the sphere the video is on:
-                // where the ray from there meets it
-                float t = uni.p11.z;
-                float b = -t * w.z;
-                float reach = -b + sqrt(max(b * b + 1.0 - t * t, 0.0));
-                w = normalize(float3(0.0, 0.0, -t) + reach * w);
-                pixAng *= reach;
+            float worldAng = pixAng;
+            if (uni.p6.y != 0.0) {
+                // 3D depth: each eye's picture turned outwards (farther) or
+                // inwards about the head's own upright axis, so that it helps
+                // just as much for something seen when looking down
+                float s = eye == 0 ? uni.p6.y : -uni.p6.y;
+                float k = sqrt(1.0 - s * s);
+                w = (uni.rot * float4(dir.x * k - dir.z * s, dir.y, dir.x * s + dir.z * k, 0.0)).xyz;
+                w = normalize(w + cross(gyroW, w) * rowTime);
             }
+            bool seen = true;
+            if (any(uni.p13.xyz != 0.0)) {
+                // Zoom: the eye leaves the middle of the sphere the video is on.
+                // Where the ray from there meets the far side of it
+                float3 from = uni.p13.xyz;
+                float b = dot(from, w);
+                float inside = b * b + 1.0 - dot(from, from);
+                float reach = -b + sqrt(max(inside, 0.0));
+                seen = inside >= 0.0 && reach > 0.0;
+                float3 hit = from + reach * w;
+                // Seen at a slant, the picture is packed closer
+                pixAng *= max(reach, 0.0) / max(sqrt(fabs(dot(hit, w))), 0.35);
+                w = normalize(hit + float3(0.0, 0.0, -1e-6));
+            }
+            float rim = 1.0;
             if (mode == 4) {
                 uv = cube_uv(w, stereo, eye, frameSize);
             } else {
-                uv = project_dir(w, mode, stereo, eye, fovRad, depthShift, valid);
-                if (!valid) {
-                    if (uni.p11.w > 0.0) {
-                        sampled = surroundings(env, world, uni.p11.x, pixAng) * uni.p11.w;
-                        if (chromatic) {
-                            rgb[ch] = sampled[ch];
-                        } else {
-                            rgb = sampled;
-                        }
-                    }
-                    continue;
+                uv = project_dir(w, mode, stereo, eye, fovRad, rim);
+            }
+            rim = seen ? rim : 0.0;
+            float3 behind = float3(0.0);
+            if (rim < 1.0 && uni.p11.w > 0.0) {
+                behind = surroundings(env, world, uni.p11.x, worldAng) * uni.p11.w;
+            }
+            if (rim <= 0.0) {
+                if (chromatic) {
+                    rgb[ch] = behind[ch];
+                } else {
+                    rgb = behind;
                 }
+                continue;
             }
             // Sources denser than the panel (8K) come as a mipmapped copy
             // (p6.z, see Renderer.sphereNeedsMip): the level follows the
@@ -436,6 +451,7 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                 ? sample_video(videoY, videoCbCr, uni.p6.z > 0.5 ? smpMip : smp, uv, lod, uni.p4,
                                uni.p6.w > 0.5)
                 : float3(0.16); // background when no file is open
+            sampled = mix(behind, sampled, rim);
         }
 
         if (chromatic) {
@@ -581,6 +597,9 @@ enum Projection: Int32, CaseIterable {
     case flat = 3 // ordinary 2D/3D movie on a virtual screen
     case cube = 4 // how YouTube sends 360° videos
 
+    // All the way round, so there is no outside to look at it from
+    var isWhole: Bool { self == .equirect360 || self == .cube }
+
     var label: String {
         switch self {
         case .equirect360: return "equirect 360°"
@@ -632,11 +651,17 @@ struct PlaybackConfig: Equatable {
         didSet { fisheyeFovDeg = max(60, min(240, fisheyeFovDeg)) }
     }
     var flipV: Float = 1
-    // Stereo depth: horizontal shift of the eye images (fraction of the
-    // per-eye frame). Positive pushes the scene away — for videos with
-    // uncomfortably close shots. Separate from the passthrough convergence;
-    // 0 for a new file, remembered per file like the rest (FormatStore)
-    var depth: Float = 0
+    // 180°/360° videos. How far apart the eyes' pictures are turned, in half
+    // turns per eye: positive pushes the scene away, for videos filmed too
+    // close. Separate from the passthrough convergence. And the zoom, towards
+    // or away from what was looked at when it began (radians up and to the
+    // left). Remembered per file like the rest (FormatStore)
+    var depth: Float = 0 {
+        didSet { depth = max(SphereView.nearest, min(SphereView.farthest, depth)) }
+    }
+    var zoom: Float = 1
+    var zoomUp: Float = 0
+    var zoomLeft: Float = 0
 
     // Result of the automatic guess. The flags tell which parts the file name
     // actually named: the rest are defaults that container metadata may
@@ -831,6 +856,8 @@ final class HeadTracker {
     private var manualPitch: Float = 0
     // How far above the horizon the view was at the last full recenter
     private(set) var gazePitch: Float = 0
+    // The middle of the view, in the video's own space
+    var sceneGaze: SIMD3<Float> { viewQuat.act(SIMD3<Float>(0, 0, -1)) }
     private var lastSmoothTime = CACurrentMediaTime()
 
     func requestRecenter() {
@@ -932,13 +959,14 @@ struct Uniforms {
     var p3: SIMD4<Float> // panel: center and half-sizes in tan space
     var p4: SIMD4<Float> // has video, full-range YUV, BT.2020
     var p5: SIMD4<Float> // passthrough on, camera FOV (rad), brightness, camera mode
-    var p6: SIMD4<Float> // camera convergence, video stereo depth, mipmapped sphere video, cubic luma
+    var p6: SIMD4<Float> // camera convergence, eyes' outward turn (sine), mipmapped sphere video, cubic luma
     var p7: SIMD4<Float> // flat screen: half-sizes in tan units, eye disparity, background brightness
     var p8: SIMD4<Float> // subtitles: on, center (tan up), half-sizes in tan units
     var p9: SIMD4<Float> // web page cursor: on, uv
     var p10: SIMD4<Float> // flat screen's direction: cos/sin yaw, cos/sin pitch
-    var p11: SIMD4<Float> // surroundings: forward, light from the screen, step forward, brightness behind 180°
+    var p11: SIMD4<Float> // surroundings: forward, light from the screen, unused, brightness behind 180°
     var p12: SIMD4<Float> // clock: where, center, half width
+    var p13: SIMD4<Float> // zoom: where the eye stands in the video's sphere
 }
 
 // MARK: - Video
@@ -1466,10 +1494,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var shownYaw: Float = 0
     private var shownPitch: Float?
     private var shownDistance: Float?
-    // Step forward inside a 180°/360° video (0 — where the camera stood)
-    var stepForward: Float = 0 {
-        didSet { stepForward = max(-0.5, min(0.7, stepForward)) }
-    }
+    private var shownEye = SIMD3<Float>.zero
+    private var shownApart: Float = 0
 
     // A flat picture is up: a film or a web page (or nothing at all)
     var showsScreen: Bool { showsPage || (playing != nil && config.projection == .flat) }
@@ -1485,24 +1511,65 @@ final class Renderer: NSObject, MTKViewDelegate {
             screenDistance *= powf(0.88, Float(steps))
             overlay?.showOSD(String(format: "Distance %.1f m", screenDistance))
         } else if playing != nil {
-            stepForward += 0.06 * Float(steps)
-            showStep()
+            changeDepth(steps: -steps)
         }
     }
 
-    private func showStep() {
-        let percent = Int((stepForward * 100).rounded())
-        overlay?.showOSD(percent == 0 ? "Usual place" : percent > 0 ? "Forward \(percent)%" : "Back \(-percent)%")
+    // MARK: 180°/360° videos: zoom and 3D depth
+    //
+    // Something filmed too close makes the eyes cross. Zooming out makes it
+    // smaller and eases the eyes in proportion; the depth turns the two pictures
+    // apart, which helps more but turns the eyes outwards for the far background
+
+    var zoom: Float {
+        get { config.zoom }
+        set {
+            var wanted = SphereView.zoom(newValue, whole: config.projection.isWhole)
+            // Easy to find again, and from there it can be aimed anew
+            if abs(wanted - 1) < 0.03 { wanted = 1 }
+            guard wanted != config.zoom else { return }
+            var next = config
+            if next.zoom == 1 {
+                let gaze = tracker.sceneGaze
+                next.zoomUp = asinf(max(-1, min(1, gaze.y)))
+                next.zoomLeft = atan2f(-gaze.x, -gaze.z)
+            }
+            next.zoom = wanted
+            if wanted == 1 { (next.zoomUp, next.zoomLeft) = (0, 0) }
+            config = next
+        }
     }
 
-    // The wheel alone: the size of the screen; in a 180°/360° video a step
+    func changeZoom(steps: Int) {
+        guard playing != nil, !showsScreen else { return }
+        // The wheel always stops at 100% on its way past
+        let wanted = zoom * powf(1.07, Float(steps))
+        zoom = (zoom - 1) * (wanted - 1) < 0 ? 1 : wanted
+        overlay?.showOSD("Zoom \(Int((zoom * 100).rounded()))%")
+        print("[player] zoom: \(Int((zoom * 100).rounded()))%")
+    }
+
+    // + is farther
+    func changeDepth(steps: Int) {
+        guard playing != nil, !showsPage else { return }
+        guard config.stereo != .mono else {
+            overlay?.showOSD("This video is 2D: no 3D depth")
+            return
+        }
+        config.depth = SphereView.depth(steps: SphereView.steps(config.depth) + steps)
+        let now = SphereView.steps(config.depth)
+        overlay?.showOSD(now == 0 ? "3D depth as filmed" : now > 0 ? "3D farther +\(now)" : "3D closer \(now)")
+        print("[player] 3D depth: \(now)")
+    }
+
+    // The wheel alone: the size of the screen; in a 180°/360° video the zoom
     func turnWheel(steps: Int) {
         if showsPage {
             changePageSize(by: Float(steps) * 3)
         } else if showsScreen {
             changeScreenSize(by: Float(steps) * 3)
         } else {
-            changeDistance(steps: steps)
+            changeZoom(steps: steps)
         }
     }
 
@@ -1575,7 +1642,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         let remembered = FormatStore.config(for: web.videoKey)
         loadConfig(remembered ?? detection.config)
         playbackRate = 1
-        stepForward = 0
         HeadsetAudio.makeAudible()
         web.makeAudible()
         let coarse = WebFormat.isCoarse(shown, wrapped: config.projection != .flat)
@@ -1594,17 +1660,20 @@ final class Renderer: NSObject, MTKViewDelegate {
         screenDistance = ScreenGeometry.usual
         screenYaw = 0
         screenPitch = room.place.screenHeight * .pi / 180
-        stepForward = 0
         overlay?.showOSD("Picture reset: \(formatSummary)")
         print("[player] picture reset: \(config.projection.label), \(config.stereo.label)")
     }
 
     // "Reset" on the Screen page: the screen alone, not the format
     func resetScreen() {
+        if !showsScreen {
+            zoom = 1
+            config.depth = 0
+            return
+        }
         screenDistance = ScreenGeometry.usual
         screenYaw = 0
         screenPitch = room.place.screenHeight * .pi / 180
-        stepForward = 0
         if showsPage {
             changePageSize(by: Self.defaultPageWidthDeg - pageWidthDeg)
         } else {
@@ -1870,6 +1939,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         shownYaw += (screenYaw - shownYaw) * step
         shownPitch = (shownPitch ?? screenPitch) + (screenPitch - (shownPitch ?? screenPitch)) * step
         shownDistance = (shownDistance ?? screenDistance) + (screenDistance - (shownDistance ?? screenDistance)) * step
+        let eye = SphereView.eye(zoom: SphereView.zoom(config.zoom, whole: config.projection.isWhole),
+                                 up: config.zoomUp, left: config.zoomLeft)
+        shownEye = simd_distance(eye, shownEye) < 1e-4 ? eye : shownEye + (eye - shownEye) * step
+        let apart = config.stereo == .mono ? 0 : config.depth * .pi
+        shownApart = abs(apart - shownApart) < 1e-5 ? apart : shownApart + (apart - shownApart) * step
     }
 
     // The clock's place (Uniforms.p12): above the right end of the screen, high
@@ -1954,13 +2028,14 @@ final class Renderer: NSObject, MTKViewDelegate {
     // for the per-frame blit. Lower-res sources are magnified: no mips there
     private func sphereNeedsMip() -> Bool {
         guard let y = sourceTexture, config.projection != .flat else { return false }
+        let enough = 17 * min(1, config.zoom) // zoomed out, the same picture is packed closer
         var eyeW = Float(y.width)
         var eyeH = Float(y.height)
         if config.stereo == .sbs { eyeW *= 0.5 } else if config.stereo == .tb { eyeH *= 0.5 }
         if config.projection == .cube {
             // faces of a quarter turn, on their side when there are two eyes
             let face = config.stereo == .sbs ? min(eyeW / 2, eyeH / 3) : min(eyeW / 3, eyeH / 2)
-            return face / 90 >= 17
+            return face / 90 >= enough
         }
         let degrees: Float
         let texels: Float
@@ -1969,7 +2044,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         case .equirect180: degrees = 180; texels = eyeW
         default: degrees = max(config.fisheyeFovDeg, 1); texels = min(eyeW, eyeH)
         }
-        return texels / degrees >= 17
+        return texels / degrees >= enough
     }
 
     func stopVideo() {
@@ -2204,14 +2279,15 @@ final class Renderer: NSObject, MTKViewDelegate {
                 (passthrough?.fovDeg ?? 150) * .pi / 180,
                 passthrough?.brightness ?? 1.6,
                 Float(passthrough?.source.rawValue ?? 0)),
-            p6: SIMD4(passthrough?.convergence ?? 0, page || !open ? 0 : config.depth,
+            p6: SIMD4(passthrough?.convergence ?? 0, page || !open ? 0 : flat ? config.depth : sinf(shownApart),
                       sphereMip ? 1 : 0, cubicLuma ? 1 : 0),
             p7: screen,
             p8: subtitle.params,
             p9: page && overlay?.pageWithMouse != nil ? SIMD4(1, web!.cursorUV.x, web!.cursorUV.y, 0) : .zero,
             p10: SIMD4(cosf(shownYaw), sinf(shownYaw), cosf(shownPitch ?? 0), sinf(shownPitch ?? 0)),
-            p11: SIMD4(room.forward, open ? room.shine : 0, flat ? 0 : stepForward, flat ? 0 : room.lightBehindVideo),
-            p12: clockParams(flat: flat ? screen : .zero))
+            p11: SIMD4(room.forward, open ? room.shine : 0, 0, flat ? 0 : room.lightBehindVideo),
+            p12: clockParams(flat: flat ? screen : .zero),
+            p13: SIMD4(flat || !open ? .zero : shownEye, 0))
 
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBytes(&uni, length: MemoryLayout<Uniforms>.stride, index: 0)
@@ -2369,10 +2445,8 @@ final class PlayerView: MTKView {
                 pt.convergence = max(-0.15, min(0.15, pt.convergence + delta))
                 r.overlay?.showOSD(String(format: "Convergence: %+.3f", pt.convergence))
                 print(String(format: "[passthrough] convergence: %+.3f", pt.convergence))
-            } else if r.playing != nil, r.config.stereo != .mono {
-                r.config.depth = max(-0.1, min(0.1, r.config.depth + delta))
-                r.overlay?.showOSD(String(format: "Depth: %+.3f", r.config.depth))
-                print(String(format: "[player] stereo depth: %+.3f", r.config.depth))
+            } else {
+                r.changeDepth(steps: event.keyCode == 47 ? 1 : -1)
             }
         case 123: // ←
             seek(by: -15)
@@ -2438,13 +2512,13 @@ final class PlayerView: MTKView {
             r.changeScreenSize(by: delta)
             return
         }
+        if r.config.projection != .fisheye {
+            r.changeZoom(steps: delta > 0 ? 1 : -1)
+            return
+        }
         r.config.fisheyeFovDeg += delta
         r.overlay?.showOSD("Fisheye \(Int(r.config.fisheyeFovDeg))°")
-        if r.config.projection == .fisheye {
-            print("[player] fisheye FOV: \(r.config.fisheyeFovDeg)°")
-        } else {
-            print("[player] fisheye FOV: \(r.config.fisheyeFovDeg)° — only affects the fisheye projection (switch with F)")
-        }
+        print("[player] fisheye FOV: \(r.config.fisheyeFovDeg)°")
     }
 
     private func changeVolume(by delta: Float) {
@@ -2659,6 +2733,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var startWeb: String?
     var webScript: String?
     var startPlace: String?
+    // `--zoom <percent> <depth>` (automated checks), once a video is up
+    var checkZoom: (percent: Float, depth: Int)?
     var checkPanel: (page: String, file: URL)?
 
     init(videoURL: URL?, site: URL? = nil, playFirst: Bool = false) {
@@ -2737,6 +2813,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         renderer.room.onMessage = { [weak renderer] text, seconds in renderer?.overlay?.showOSD(text, duration: seconds) }
         renderer.room.onChange = { [weak renderer] in renderer?.overlay?.roomChanged() }
         renderer.room.onArrival = { [weak renderer] place in renderer?.settle(in: place) }
+        if let check = checkZoom {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                renderer.zoom = check.percent / 100
+                renderer.changeZoom(steps: 0)
+                renderer.changeDepth(steps: check.depth)
+            }
+        }
         if let id = startPlace { renderer.room.choose(Place.named(id)) }
         if let checkPanel {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak renderer] in
@@ -3033,7 +3116,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         addRow("Projection", id: "proj", key: "F")
         addRow("Stereo", id: "stereo", key: "G")
         addRow("Vertical flip", id: "flip", key: "V")
-        addRow("Stereo depth", id: "depth", key: ", / .")
+        addRow("Zoom (180°/360°)", id: "zoom", key: "wheel")
+        addRow("3D depth", id: "depth", key: ", / .")
         addRow("Fisheye FOV", id: "fov", key: "+ / −")
         addRow("Screen (flat)", id: "screen", key: "wheel")
         addRow("Place", id: "place", key: "panel in headset")
@@ -3139,7 +3223,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         set("proj", cfg.projection.label)
         set("stereo", cfg.stereo.label)
         set("flip", cfg.flipV < 0 ? "on" : "off")
-        set("depth", cfg.depth == 0 ? "0 (default)" : String(format: "%+.3f", cfg.depth))
+        set("zoom", "\(Int((cfg.zoom * 100).rounded()))%")
+        set("depth", cfg.depth == 0 ? "0 (as filmed)" : String(format: "%+d", SphereView.steps(cfg.depth)))
         set("fov", String(format: "%.0f°", cfg.fisheyeFovDeg))
         set("screen", String(format: "%.0f° wide, %.1f m away", r.screenWidthDeg, r.screenDistance))
         set("place", r.room.fetching.map { "fetching \($0.place.name), \(Int($0.progress * 100))%" } ?? r.room.place.name)
@@ -3515,7 +3600,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             print("[player] Format from track metadata / frame size: "
                 + "\(renderer.config.projection.label), \(renderer.config.stereo.label)")
         }
-        renderer.stepForward = 0
         HeadsetAudio.makeAudible()
         renderer.playbackRate = 1.0 // rate is situational; a new file starts at 1×
 
@@ -3681,6 +3765,9 @@ let delegate = AppDelegate(videoURL: url, site: argument(after: "--site").flatMa
 delegate.startWeb = argument(after: "--web")
 delegate.webScript = argument(after: "--web-do")
 delegate.startPlace = argument(after: "--place")
+if let percent = argument(after: "--zoom"), let zoom = Float(percent) {
+    delegate.checkZoom = (zoom, argument(after: percent).flatMap(Int.init) ?? 0)
+}
 if let page = argument(after: "--panel"), let file = argument(after: page) {
     delegate.checkPanel = (page, URL(fileURLWithPath: file))
 }

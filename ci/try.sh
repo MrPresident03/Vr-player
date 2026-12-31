@@ -89,6 +89,13 @@ run place-missing 8 --place lake_pier --places-from http://127.0.0.1:8099/
 for page in screen place; do
 	run "panel-$page" 8 "$PWD/work/film_1080p_30fps_stereo_abl.mp4" --panel "$page" "$PWD/out/shown-$page.png"
 done
+# A 180° 3D video zoomed out and pushed back (its own copy: both are remembered), and opened again
+cp work/clip.mp4 "work/Zoom clip_180_SBS.mp4"
+run zoom-out 13 "$PWD/work/Zoom clip_180_SBS.mp4" --zoom 45 0
+run zoom-again 10 "$PWD/work/Zoom clip_180_SBS.mp4"
+run zoom-depth 13 "$PWD/work/Zoom clip_180_SBS.mp4" --zoom 100 20
+run zoom-ball 13 "$PWD/work/ball_360_mono.mp4" --zoom 60 4
+run zoom-panel 8 "$PWD/work/Zoom clip_180_SBS.mp4" --panel screen "$PWD/out/shown-zoom.png"
 # The headset comes off: the same page as a window on the monitor
 run web-monitor 14 --web "$PAGE?src=clip.mp4" --web-do "wait 4; off; wait 2; on; wait 2; off; wait 1"
 run web-again 14 --web "$PAGE?src=clip.mp4" --web-do "wait 4; off; wait 2; on; wait 2; say; watch; wait 2; say"
@@ -129,6 +136,8 @@ has bar-go "address “”$"
 has bar-go "opening localhost"
 has bar-go "address “ac” being typed$"
 has bar-after "typed x”"
+has zoom-out "zoom: 45%"
+has zoom-depth "3D depth: 20"
 has place-film "Cinema is here"
 has place-film "\\[room\\] Cinema, 4096×2048"
 has place-missing "can't fetch Lake pier: answer 404"

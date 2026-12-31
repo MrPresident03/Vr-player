@@ -55,7 +55,7 @@ final class UIOverlay {
         case choosePlace(Place), setClock(ClockPlace)
     }
 
-    private enum Slider { case volume, size, distance, height, side, step, brightness, light }
+    private enum Slider { case volume, size, distance, height, side, zoom, depth, brightness, light }
 
     private struct Button {
         let rect: CGRect // CG texture coordinates (origin bottom-left)
@@ -255,7 +255,7 @@ final class UIOverlay {
             Button(rect: rect(0, 2), label: { [weak self] in
                 self?.renderer?.web == nil ? "⏹ Stop" : "‹ Web page"
             }, action: .stopVideo),
-            Button(rect: rect(1, 2), label: { "Screen…" }, action: .showScreen),
+            Button(rect: rect(1, 2), label: { [weak self] in self?.screenTitle ?? "" }, action: .showScreen),
             Button(rect: rect(2, 2), label: { "Place…" }, action: .showPlace),
             Button(rect: rect(3, 2), label: { [weak self] in
                 String(format: "%g×", self?.renderer?.playbackRate ?? 1)
@@ -318,11 +318,14 @@ final class UIOverlay {
         CGRect(x: 24, y: Double(Self.texH) - 80 - Double(i) * 68 - 58, width: Double(Self.texW) - 48, height: 58)
     }
 
+    // A film has a screen; a 180°/360° video is all around
+    private var screenTitle: String { renderer?.showsScreen ?? true ? "Screen…" : "Zoom…" }
+
     private func buildScreenButtons() {
         let flat = renderer?.showsScreen ?? true
         let sliders: [(String, Slider)] = flat
             ? [("Size", .size), ("Distance", .distance), ("Up / down", .height), ("Left / right", .side)]
-            : [("Step forward", .step)]
+            : [("Zoom", .zoom)] + (renderer?.config.stereo == .mono ? [] : [("3D distance", .depth)])
         buttons = (sliders + [("Brightness", .brightness)]).enumerated().map { i, row in
             Button(rect: rowOfSettings(i), label: { row.0 }, action: .slider(row.1))
         }
@@ -350,7 +353,7 @@ final class UIOverlay {
             buttons.append(Button(rect: CGRect(x: 180 + Double(i) * 277, y: 96, width: 266, height: 62),
                                   label: { clock.label }, action: .setClock(clock), highlighted: room.clock == clock))
         }
-        for (i, button) in [("Screen…", ButtonAction.showScreen), ("Done", .settingsDone)].enumerated() {
+        for (i, button) in [(screenTitle, ButtonAction.showScreen), ("Done", .settingsDone)].enumerated() {
             buttons.append(Button(rect: CGRect(x: 24 + Double(i) * 496, y: 14, width: 480, height: 60),
                                   label: { button.0 }, action: button.1))
         }
@@ -382,7 +385,13 @@ final class UIOverlay {
             return (Double(log(r.screenDistance) / log(ScreenGeometry.farthest)), String(format: "%.1f m", r.screenDistance))
         case .height: return (part(r.screenPitch, -0.7, 1.4), "\(Int((r.screenPitch * 180 / .pi).rounded()))°")
         case .side: return (part(-r.screenYaw, -1.6, 1.6), "\(Int((-r.screenYaw * 180 / .pi).rounded()))°")
-        case .step: return (part(r.stepForward, -0.5, 0.7), "\(Int((r.stepForward * 100).rounded()))%")
+        case .zoom:
+            // Even steps in proportion
+            let range = SphereView.range(whole: r.config.projection.isWhole)
+            return (part(log(r.zoom), log(range.lowerBound), log(range.upperBound)), "\(Int((r.zoom * 100).rounded()))%")
+        case .depth:
+            let steps = SphereView.steps(r.config.depth), range = SphereView.depthSteps
+            return (part(Float(steps), Float(range.lowerBound), Float(range.upperBound)), steps == 0 ? "0" : String(format: "%+d", steps))
         case .brightness: return (part(HeadsetBrightness.value, 0.1, 1), "\(Int((HeadsetBrightness.value * 100).rounded()))%")
         case .light: return (part(r.room.brightness, 0, 2), "\(Int((r.room.brightness * 100).rounded()))%")
         }
@@ -405,9 +414,12 @@ final class UIOverlay {
         case .side:
             let side = -1.6 + part * 3.2
             r.screenYaw = abs(side) < 0.04 ? 0 : -side // catches on the middle
-        case .step:
-            let step = -0.5 + part * 1.2
-            r.stepForward = abs(step) < 0.03 ? 0 : step
+        case .zoom:
+            let range = SphereView.range(whole: r.config.projection.isWhole)
+            r.zoom = range.lowerBound * powf(range.upperBound / range.lowerBound, part)
+        case .depth:
+            let range = SphereView.depthSteps
+            r.config.depth = SphereView.depth(steps: range.lowerBound + Int((part * Float(range.count - 1)).rounded()))
         case .brightness:
             let value = 0.1 + part * 0.9
             if abs(value - HeadsetBrightness.value) >= 0.05 { _ = HeadsetBrightness.change(by: value - HeadsetBrightness.value) }
