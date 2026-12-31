@@ -343,7 +343,8 @@ final class UIOverlay {
         if flat {
             // Does the screen stay in place when you lean?
             row.insert(({ [weak self] in self?.renderer?.tracker.leaning ?? true ? "Leaning: on" : "Leaning: off" }, .toggleLeaning), at: 1)
-        } else if let video = renderer?.video, video.source.isLocal, !video.isAITest {
+        } else if let video = renderer?.video, video.source.isLocal, !video.isAITest, video.colours.isOrdinary {
+            // (its file has ordinary colours only: an HDR video would look dull in it)
             row.insert(({ [weak self] in self?.aiTestLabel ?? "" }, .aiTest), at: 1)
         }
         let w = (976.0 - 17 * Double(row.count - 1)) / Double(row.count)

@@ -467,5 +467,55 @@ func inHeadset(worn: Bool = true, _ access: DiskAccess = .none, dialog: Bool = f
 check(inHeadset() && !inHeadset(.mayAsk) && inHeadset(.asking) && !inHeadset(worn: false, .asking) && !inHeadset(dialog: true),
       "the mouse is on the monitor when macOS asks, and the menu in the headset still works while it waits")
 
+// MARK: - HDR
+
+typealias Colour = SIMD3<Double>
+func grey(_ x: Double) -> Colour { Colour(repeating: x) }
+func apart(_ a: Colour, _ b: Colour) -> Double { max(abs(a.x - b.x), abs(a.y - b.y), abs(a.z - b.z)) }
+let hlg = VideoColours(light: .hlg, wide: true), pq = VideoColours(light: .pq, wide: true)
+let wideOnly = VideoColours(light: .ordinary, wide: true)
+check(VideoColours().isOrdinary && !hlg.isOrdinary && !pq.isOrdinary && !wideOnly.isOrdinary, "which videos are converted")
+// ITU-R BT.2408: a grey card is at 38 % in both, white paper at 75 % in HLG and at 58 % in PQ
+for (name, kind, card, paper) in [("HLG", hlg, 0.38, 0.75), ("PQ", pq, 0.38, 0.58)] {
+    let c = kind.converted(grey(card)), p = kind.converted(grey(paper))
+    check(c.x > 0.38 && c.x < 0.47 && p.x > 0.85 && p.x < 0.93, "\(name): a grey card is \(c.x), white paper \(p.x)")
+    check(kind.converted(grey(0)).max() < 0.001 && kind.converted(grey(1)).min() > 0.999, "\(name): black and the brightest light")
+    let ramp = (0...200).map { kind.converted(grey(Double($0) / 200)) }
+    check(ramp.allSatisfy { $0.max() - $0.min() < 0.002 } && zip(ramp, ramp.dropFirst()).allSatisfy { $0.x <= $1.x + 1e-9 },
+          "\(name): greys stay grey, and brighter is never darker")
+}
+// An ordinary video's colour written as HLG (BT.2100, white paper at 75 %) and as wide colours
+func inWide(_ c: Colour) -> Colour {
+    let l = Colour(pow(c.x, 2.4), pow(c.y, 2.4), pow(c.z, 2.4))
+    return Colour(0.627404 * l.x + 0.329283 * l.y + 0.043313 * l.z, 0.069097 * l.x + 0.919540 * l.y + 0.011362 * l.z,
+                  0.016391 * l.x + 0.088013 * l.y + 0.895595 * l.z)
+}
+func asHLG(_ c: Colour) -> Colour {
+    let l = inWide(c) * 0.203, y = 0.2627 * l.x + 0.6780 * l.y + 0.0593 * l.z
+    let e = l * (y > 0 ? pow(y, 1 / 1.2 - 1) : 0)
+    func w(_ x: Double) -> Double { x <= 1.0 / 12 ? (3 * x).squareRoot() : 0.17883277 * log(12 * x - 0.28466892) + 0.55991073 }
+    return Colour(w(e.x), w(e.y), w(e.z))
+}
+func asWide(_ c: Colour) -> Colour { let l = inWide(c); return Colour(pow(l.x, 1 / 2.4), pow(l.y, 1 / 2.4), pow(l.z, 1 / 2.4)) }
+let seenColours = [Colour(0.7, 0.2, 0.2), Colour(0.2, 0.6, 0.25), Colour(0.15, 0.25, 0.7), Colour(0.7, 0.55, 0.45), Colour(0.3, 0.5, 0.65), grey(0.2)]
+check(seenColours.allSatisfy { apart(hlg.converted(asHLG($0)), $0) < 0.01 }, "the same colours as in an ordinary video (HLG)")
+check(seenColours.allSatisfy { apart(wideOnly.converted(asWide($0)), $0) < 0.01 }, "the same colours as in an ordinary video (wide)")
+check(seenColours.prefix(3).allSatisfy { apart(asHLG($0), $0) > 0.05 && apart(asWide($0), $0) > 0.05 }, "which unconverted they are not")
+// What the shader does with the table
+func looked(_ table: [Float16], _ c: Colour, _ size: Int) -> Colour {
+    let at = c * Double(size - 1), low = SIMD3<Int>(at.rounded(.down)), part = at - Colour(low)
+    var sum = grey(0)
+    for i in 0..<8 {
+        let up = SIMD3(i & 1, i >> 1 & 1, i >> 2 & 1)
+        let q = SIMD3(min(low.x + up.x, size - 1), min(low.y + up.y, size - 1), min(low.z + up.z, size - 1))
+        let share = (up.x == 1 ? part.x : 1 - part.x) * (up.y == 1 ? part.y : 1 - part.y) * (up.z == 1 ? part.z : 1 - part.z)
+        let k = 4 * (q.x + size * (q.y + size * q.z))
+        sum += share * Colour(Double(table[k]), Double(table[k + 1]), Double(table[k + 2]))
+    }
+    return sum
+}
+let made = hlg.table()
+check(made.count == 4 * 48 * 48 * 48 && seenColours.allSatisfy { apart(looked(made, asHLG($0), 48), $0) < 0.02 }, "the table gives the same")
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

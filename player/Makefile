@@ -7,7 +7,7 @@ VERSION ?= 0.1
 all: app
 
 # Files that need only Foundation (no AppKit, no libusb): also built into the checks
-CORE = media.swift sites.swift streamloader.swift hevtag.swift webpages.swift places.swift pacing.swift headposition.swift diskaccess.swift
+CORE = media.swift sites.swift streamloader.swift hevtag.swift webpages.swift places.swift pacing.swift headposition.swift diskaccess.swift hdr.swift
 APP_SWIFT = main.swift overlay.swift sweeper.swift meta.swift passthrough.swift remux.swift subtitles.swift siteview.swift controls.swift audio.swift webview.swift webkeyboard.swift room.swift upscale.swift
 
 test: $(CORE) tests/main.swift

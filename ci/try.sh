@@ -26,6 +26,16 @@ ffmpeg -v error -f lavfi -i "testsrc2=s=1920x960:r=30:d=20" -filter_complex \
 	"[0:v]drawgrid=w=160:h=160:t=4:c=white,split[a][b];[b]v360=e:eac:w=1920:h=1080,format=yuv420p[cube];[a]format=yuv420p[ball]" \
 	-map "[ball]" -c:v libx264 -preset ultrafast -movflags +faststart work/ball_360_mono.mp4 \
 	-map "[cube]" -c:v libx264 -preset ultrafast -movflags +faststart work/cube.mp4
+# The same chart as an ordinary video and as HDR ones, like a camera's 10-bit mode and an HDR film
+python3 hdrclip.py work
+hdr() { # chart, name, pixels, range, primaries, transfer, matrix
+	ffmpeg -v error -loop 1 -framerate 30 -t 20 -i "work/$1.ppm" -vf "scale=out_color_matrix=$7:out_range=$4,format=$3" \
+		-c:v libx265 -preset ultrafast -crf 12 -tag:v hvc1 -color_range "$4" -color_primaries "$5" -color_trc "$6" -colorspace "$7" \
+		-x265-params "log-level=error:colorprim=$5:transfer=$6:colormatrix=$7:range=$([[ $4 == pc ]] && echo full || echo limited)" "work/$2.mp4"
+}
+hdr ordinary Chart yuv420p tv bt709 bt709 bt709
+hdr hlg "Chart HLG" yuv420p10le pc bt2020 arib-std-b67 bt2020nc
+hdr pq "Chart PQ" yuv420p10le tv bt2020 smpte2084 bt2020nc
 cp web.html work/
 # A stand-in for the photograph of the cinema: a red box where its screen is
 ffmpeg -v error -i ../player/environment.jpg -frames:v 1 -vf "scale=4096:2048,eq=brightness=0.25,drawgrid=w=128:h=128:t=2:c=white@0.4,drawbox=x=2810:y=860:w=573:h=241:c=red:t=fill" -q:v 3 work/cinema_hall.jpg
@@ -57,6 +67,9 @@ sleep 1
 
 run local-file 14 "$PWD/work/Test clip_180_SBS.mp4"
 run flat-film 12 "$PWD/work/film_1080p_30fps_stereo_abl.mp4"
+run hdr-none 9 "$PWD/work/Chart.mp4"
+run hdr-hlg 9 "$PWD/work/Chart HLG.mp4"
+run hdr-pq 9 "$PWD/work/Chart PQ.mp4"
 run site-list 10 --site 127.0.0.1:8099
 run monitor-window 8 --monitor-window --site 127.0.0.1:8099
 run site-video 14 --site 127.0.0.1:8099 --play-first
@@ -120,6 +133,10 @@ FAILED=0
 has local-file "half-equirect 180°, stereo SBS"
 has local-file "decodable: yes"
 has flat-film "flat screen, stereo top/bottom"
+has hdr-none "BT.709, ordinary colours"
+has hdr-hlg "10-bit, full range, BT.2020, HDR (HLG)"
+has hdr-pq "10-bit, video range, BT.2020, HDR (PQ)"
+has hdr-hlg "HDR (HLG): converted"
 has site-list "2 categories, 13 entries"
 has site-video "h265 2048"
 has site-video "half-equirect 180°, stereo SBS"
@@ -131,6 +148,18 @@ has web-back "\[check\] watching.*paused"
 has web-back "\[check\] page"
 has web-cube "watching in VR: 1920×1080, flat screen, mono"
 has web-cube "projection: 360° cube"
+# The chart's upper colours look the same whichever way the video wrote them down
+if [[ hdr-hlg =~ ^($ONLY) ]]; then
+	colours() { ffmpeg -v error -i "out/$1.png" -vf "crop=iw*0.28:ih*0.022:iw*0.157:ih*0.508,scale=8:1:flags=area,format=rgb24" -f rawvideo - | od -An -v -tu1 | tr -s ' \n' ' '; }
+	want=$(colours hdr-none); echo "hdr-none: $want"
+	for kind in hlg pq; do
+		got=$(colours "hdr-$kind"); echo "hdr-$kind: $got"
+		echo "$want|$got" | awk -F'|' '{ n = split($1, a, " "); m = split($2, b, " ")
+			for (i = 1; i <= n; i++) { d = a[i] - b[i]; if (d < 0) d = -d; if (d > most) most = d; if (a[i] > top) top = a[i] }
+			print "  apart by " most " of 255 at most"; exit !(n == 24 && m == 24 && top > 120 && most <= 8) }' \
+			|| { echo "hdr-$kind: the colours are not those of the ordinary video"; FAILED=1; }
+	done
+fi
 # Not blank: the page's colours are on the screen (a blank window is all grey)
 if [[ web-monitor =~ ^($ONLY) ]]; then
 	ffmpeg -v error -i out/web-monitor.png -vf "crop=iw*0.5:ih*0.3:iw*0.05:ih*0.4,signalstats,metadata=print:key=lavfi.signalstats.SATAVG:file=-" -f null - \

@@ -60,7 +60,7 @@ struct Uniforms {
     float4 p13;      // zoom of a 180°/360° video: where the eye stands (xyz) in the sphere it is on, radius 1
     float4 p14;      // where the head has moved to (xyz, metres), w: 1 / how far away what stands around is
     float4 p15;      // x: 1 / the flat screen's distance (metres), y: the floor of the place below the eyes (metres),
-                     // z: how much the video is sharpened (0…1)
+                     // z: how much the video is sharpened (0…1), w: its colours go through the table (HDR)
     float4 p16;      // where the head has moved to, as seen from the panel (xyz, in units of its distance)
 };
 
@@ -288,6 +288,13 @@ static float3 sample_video(texture2d<float> texY, texture2d<float> texCbCr, samp
     return yuv_to_rgb(saturate(yv), cc, p4.y > 0.5, p4.z > 0.5);
 }
 
+// HDR and wide colours: what an ordinary video would have instead (hdr.swift)
+static float3 ordinary_colours(texture3d<float> table, float3 rgb) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float size = float(table.get_width());
+    return table.sample(s, (rgb * (size - 1.0) + 0.5) / size).rgb;
+}
+
 fragment float4 fs_main(VSOut in [[stage_in]],
                         constant Uniforms &uni [[buffer(0)]],
                         device const packed_float3 *lut [[buffer(1)]],
@@ -298,7 +305,8 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                         texture2d<float> camR [[texture(4)]],
                         texture2d<float> env [[texture(5)]],
                         texture2d<float> sub [[texture(6)]],
-                        texture2d<float> clock [[texture(7)]]) {
+                        texture2d<float> clock [[texture(7)]],
+                        texture3d<float> colours [[texture(8)]]) {
     constexpr sampler smp(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
     // Flat screen: the video comes as a mipmapped copy (see Renderer.mipmappedVideo)
     constexpr sampler smpMip(mag_filter::linear, min_filter::linear, mip_filter::linear,
@@ -415,6 +423,9 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                     float blur = log2(max(max(eyeTex.x, eyeTex.y) / 14.0, 1.0));
                     float3 shine = sample_video(videoY, videoCbCr, smpMip, layout_uv(near, stereo, eye), blur,
                                                 uni.p4, false, 0.0, 1.0);
+                    if (uni.p15.w > 0.5) {
+                        shine = ordinary_colours(colours, shine);
+                    }
                     float far = length(beside);
                     // In our own places only what is near and low catches it: no
                     // screen lights up a planet or a mountain
@@ -427,6 +438,9 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                 float lod = max(log2(max(texels.x, texels.y)), 0.0);
                 sampled = sample_video(videoY, videoCbCr, smpMip, layout_uv(saturate(suv), stereo, eye), lod, uni.p4,
                                        uni.p6.w > 0.5, uni.p15.z, max(min(texels.x, texels.y), 0.85));
+                if (uni.p15.w > 0.5) {
+                    sampled = ordinary_colours(colours, sampled);
+                }
                 if (uni.p9.x > 0.5) {
                     // Mouse cursor on a web page: white dot with a dark outline
                     float d = length((suv - uni.p9.yz) * 2.0 * uni.p7.xy) / uni.p7.x;
@@ -519,6 +533,9 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                 ? sample_video(videoY, videoCbCr, uni.p6.z > 0.5 ? smpMip : smp, uv, lod, uni.p4,
                                uni.p6.w > 0.5, uni.p15.z, reachT)
                 : float3(0.16); // background when no file is open
+            if (hasVideo && uni.p15.w > 0.5) {
+                sampled = ordinary_colours(colours, sampled);
+            }
             sampled = mix(behind, sampled, rim);
         }
 
@@ -1099,7 +1116,7 @@ struct Uniforms {
     var p12: SIMD4<Float> // clock: where, center, half width
     var p13: SIMD4<Float> // zoom: where the eye stands in the video's sphere
     var p14: SIMD4<Float> // where the head has moved to (metres), nearness of what stands around
-    var p15: SIMD4<Float> // nearness of the flat screen, depth of the floor, sharpening
+    var p15: SIMD4<Float> // nearness of the flat screen, depth of the floor, sharpening, HDR
     var p16: SIMD4<Float> // where the head has moved to, from the panel
 }
 
@@ -1119,6 +1136,7 @@ final class VideoSource {
     private(set) var frameRefs: [AnyObject] = []
     private(set) var fullRange = false
     private(set) var bt2020 = false
+    private(set) var colours = VideoColours()
     private(set) var isBGRA = false
     private var endObserver: NSObjectProtocol?
     let source: MediaSource
@@ -1456,6 +1474,7 @@ final class VideoSource {
             .takeUnretainedValue() as? NSString {
             bt2020 = matrix == (kCVImageBufferYCbCrMatrix_ITU_R_2020 as NSString)
         }
+        colours = Self.colours(of: pb, bt2020: bt2020)
 
         if !loggedFormat {
             loggedFormat = true
@@ -1465,7 +1484,7 @@ final class VideoSource {
             ], encoding: .ascii) ?? "?"
             print("[video] \(CVPixelBufferGetWidth(pb))x\(CVPixelBufferGetHeight(pb)) "
                 + "\(fourCC), \(tenBit ? "10-bit" : "8-bit"), "
-                + "\(fullRange ? "full" : "video") range, \(bt2020 ? "BT.2020" : "BT.709")")
+                + "\(fullRange ? "full" : "video") range, \(bt2020 ? "BT.2020" : "BT.709"), \(colours.label)")
         }
 
         // Non-planar frame (BGRA) — read as RGB, no YUV conversion needed
@@ -1489,6 +1508,26 @@ final class VideoSource {
             textureCbCr = cbcr
             frameRefs = [pb, yRef, cbcrRef]
         }
+    }
+
+    private static func colours(of pb: CVPixelBuffer, bt2020: Bool) -> VideoColours {
+        func tag(_ key: CFString) -> NSString? {
+            CVBufferGetAttachment(pb, key, nil)?.takeUnretainedValue() as? NSString
+        }
+        var found = VideoColours()
+        if let transfer = tag(kCVImageBufferTransferFunctionKey) {
+            if transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as NSString) {
+                found.light = .hlg
+            } else if transfer == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as NSString) {
+                found.light = .pq
+            }
+        }
+        if let primaries = tag(kCVImageBufferColorPrimariesKey) {
+            found.wide = primaries == (kCVImageBufferColorPrimaries_ITU_R_2020 as NSString)
+        } else {
+            found.wide = bt2020
+        }
+        return found
     }
 
     private func makeTexture(_ pb: CVPixelBuffer, cache: CVMetalTextureCache,
@@ -1859,6 +1898,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     var scanlineEnabled = true
     // Catmull-Rom luma where the video is magnified (Y key to compare with bilinear)
     var cubicLuma = true
+    // HDR and wide-colour videos (hdr.swift; U key to compare)
+    var convertsColours = true
+    private var madeTable: (colours: VideoColours, texture: MTLTexture?)?
     var overlay: UIOverlay!
     // Playback rate; reset to 1× when a new file is opened
     var playbackRate: Float = 1.0
@@ -1974,6 +2016,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         var chroma = [UInt8](repeating: 128, count: 8)
         placeholderCbCr.replace(
             region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: &chroma, bytesPerRow: 4)
+
+        let tableDesc = MTLTextureDescriptor()
+        tableDesc.textureType = .type3D
+        tableDesc.pixelFormat = .rgba16Float
+        tableDesc.usage = [.shaderRead]
+        placeholderColours = device.makeTexture(descriptor: tableDesc)!
 
         room = Room(device: device)
         super.init()
@@ -2168,6 +2216,30 @@ final class Renderer: NSObject, MTKViewDelegate {
             blit.endEncoding()
         }
         return (dstY, dstCbCr)
+    }
+
+    // The table for an HDR or wide-colour video, made once for its kind (hdr.swift);
+    // nil for an ordinary one
+    private func colourTable() -> MTLTexture? {
+        guard convertsColours, let colours = video?.colours, !colours.isOrdinary else { return nil }
+        if let made = madeTable, made.colours == colours { return made.texture }
+        let size = VideoColours.tableSize, texel = 4 * MemoryLayout<Float16>.stride
+        let d = MTLTextureDescriptor()
+        d.textureType = .type3D
+        d.pixelFormat = .rgba16Float
+        d.width = size
+        d.height = size
+        d.depth = size
+        d.usage = [.shaderRead]
+        let texture = device.makeTexture(descriptor: d)
+        colours.table().withUnsafeBytes { bytes in
+            texture?.replace(region: MTLRegionMake3D(0, 0, 0, size, size, size), mipmapLevel: 0, slice: 0,
+                             withBytes: bytes.baseAddress!, bytesPerRow: size * texel,
+                             bytesPerImage: size * size * texel)
+        }
+        madeTable = (colours, texture)
+        print("[video] \(colours.label): converted")
+        return texture
     }
 
     // 180°/360° video denser than the panel (8K) shimmers with plain bilinear
@@ -2403,6 +2475,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         let screen = flatScreenParams(flat)
         let subtitle = subtitleParams(flat: flat && open)
+        let colours = colourTable()
         var uni = Uniforms(
             rot: rot,
             panelInv: panelInv,
@@ -2443,7 +2516,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             p13: SIMD4(flat || !open ? .zero : shownEye, 0),
             // A 180°/360° video has no distances to move against
             p14: SIMD4(flat ? tracker.head : .zero, room.place.reach > 0 ? 1 / room.place.reach : 0),
-            p15: SIMD4(1 / (shownDistance ?? screenDistance), room.place.floor, page ? 0 : sharpness, 0),
+            p15: SIMD4(1 / (shownDistance ?? screenDistance), room.place.floor, page ? 0 : sharpness, colours == nil ? 0 : 1),
             p16: SIMD4(overlay?.active == true ? panelAnchor.inverse.act(tracker.head - panelHead) / 1.5 : .zero, 0))
 
         enc.setRenderPipelineState(pipeline)
@@ -2457,6 +2530,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.setFragmentTexture(room.texture ?? placeholderY, index: 5)
         enc.setFragmentTexture(subtitle.texture ?? placeholderY, index: 6)
         enc.setFragmentTexture(room.clockTexture ?? placeholderY, index: 7)
+        enc.setFragmentTexture(colours ?? placeholderColours, index: 8)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
         // Ground truth for the pose lookahead: when the frame really hit the
@@ -2641,6 +2715,15 @@ final class PlayerView: MTKView {
         case 16: // Y — luma resampling: Catmull-Rom / bilinear
             r.cubicLuma.toggle()
             print("[player] luma resampling: \(r.cubicLuma ? "Catmull-Rom" : "bilinear")")
+        case 32: // U — HDR colours: converted / as they are in the file
+            guard let colours = r.video?.colours else { break }
+            guard !colours.isOrdinary else {
+                r.overlay?.showOSD("Not an HDR video")
+                break
+            }
+            r.convertsColours.toggle()
+            r.overlay?.showOSD("HDR colours: \(r.convertsColours ? "on" : "off")")
+            print("[player] HDR colours: \(r.convertsColours ? "on" : "off")")
         case 2: // D
             if let layer = self.layer as? CAMetalLayer {
                 layer.displaySyncEnabled.toggle()
@@ -3897,7 +3980,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             aiTest.stop()
             return
         }
-        guard let renderer, let overlay = renderer.overlay, let video = renderer.video, video.source.isLocal, !video.isAITest else { return }
+        guard let renderer, let overlay = renderer.overlay, let video = renderer.video, video.source.isLocal, !video.isAITest,
+              video.colours.isOrdinary else { return }
         let source = video.source.url, config = renderer.config
         video.pause()
         let test = AITest(source: source, from: video.position, seconds: seconds, stereo: config.stereo)
