@@ -83,6 +83,9 @@ run bar-after 22 --web "$PAGE?src=clip.mp4" --web-do "wait 4; watch; wait 3; key
 run web-settings 12 --web "$PAGE?src=clip.mp4" --web-do "wait 5; settings"
 # A film in a photographed place, with the screen where the photo has one, and the clock
 run place-film 12 "$PWD/work/film_1080p_30fps_stereo_abl.mp4" --place cinema_hall --places-from http://127.0.0.1:8099/
+# One of our own places, a picture for each eye, from where the app gets it
+run place-own 28 "$PWD/work/film_1080p_30fps_stereo_abl.mp4" --place jupiter
+run place-again 12 --place jupiter
 run place-behind 10 "$PWD/work/Test clip_180_SBS.mp4" --place cinema_hall
 run place-only 9 --place cinema_hall
 run place-missing 8 --place lake_pier --places-from http://127.0.0.1:8099/
@@ -138,6 +141,7 @@ has bar-go "address “ac” being typed$"
 has bar-after "typed x”"
 has zoom-out "zoom: 45%"
 has zoom-depth "3D depth: 20"
+has place-own "\\[room\\] Jupiter, 8192×8192"
 has place-film "Cinema is here"
 has place-film "\\[room\\] Cinema, 4096×2048"
 has place-missing "can't fetch Lake pier: answer 404"

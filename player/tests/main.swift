@@ -288,10 +288,13 @@ check(format("Reef dive", video(4096, 2048)) == "REEF_DIVE_" && format("Reef 360
 
 // MARK: - Places, wheel, screen, keyboard
 
-check(Set(Place.all.map(\.id)).count == Place.all.count && Place.all.count == 10, "ten different places")
 check(Place.named("nowhere").id == "space" && Place.named(nil).download == nil
       && Place.named("cinema_hall").download?.absoluteString
-        == "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/cinema_hall.jpg", "where a place comes from")
+        == "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/cinema_hall.jpg"
+      && Place.named("saturn").download?.absoluteString
+        == "https://github.com/MrPresident03/Vr-player/releases/download/places-1/saturn.jpg", "where a place comes from")
+check(Set(Place.all.map(\.id)).count == Place.all.count && Place.all.count <= 15
+      && Place.named("moon").lightAlone == 1 && Place.named("dark").lightAlone == 0, "the places fit their page")
 check(Place.isPhoto(Data([0xFF, 0xD8, 0xFF, 0xE0]), bytes: 5_000_000)
       && !Place.isPhoto(Data("<html>".utf8), bytes: 5_000_000)
       && !Place.isPhoto(Data([0xFF, 0xD8, 0xFF]), bytes: 900), "an error page is not a photo")

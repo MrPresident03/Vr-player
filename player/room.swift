@@ -1,9 +1,9 @@
-// What is around the picture in the headset: a 360° photograph of a place, lit
-// by the film, and a clock.
+// What is around the picture in the headset: a 360° picture of a place, lit by
+// the film, and a clock.
 //
 // The places are listed in places.swift. "Space" is in the app
-// (environment.jpg, made by tools/nebula.swift); the photographs are fetched
-// from Poly Haven the first time they are chosen and kept in
+// (environment.jpg, made by tools/nebula.swift); the others are fetched the
+// first time they are chosen and kept in
 // ~/Library/Application Support/VR Player/Places.
 import AppKit
 import Metal
@@ -34,7 +34,7 @@ final class Room: NSObject, URLSessionDownloadDelegate {
     // A place chosen by hand is up
     var onArrival: ((Place) -> Void)?
 
-    // Instead of Poly Haven (automated checks)
+    // Where to fetch from instead (automated checks)
     static var standIn: URL?
 
     private let device: MTLDevice
@@ -58,7 +58,7 @@ final class Room: NSObject, URLSessionDownloadDelegate {
     // On its own the place is seen as it is; around a film it is dimmed
     func light(around film: Bool) -> Float {
         guard texture != nil else { return 0 }
-        guard film else { return place.id == "space" ? 1 : min(1, place.light * 1.6) * min(1.3, max(0.4, brightness)) }
+        guard film else { return place.id == "space" ? 1 : place.lightAlone * min(1.3, max(0.4, brightness)) }
         return place.light * brightness
     }
 

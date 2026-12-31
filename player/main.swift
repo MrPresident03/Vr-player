@@ -55,7 +55,7 @@ struct Uniforms {
     float4 p9;       // web page: x cursor on, yz its place on the flat screen (uv)
     float4 p10;      // where the flat screen stands: cos/sin of its yaw (left +), cos/sin of its pitch (up +)
     float4 p11;      // surroundings: x part of the panorama straight ahead (u), y light from the screen,
-                     // z unused, w their brightness behind a 180° video
+                     // z a picture for each eye, w their brightness behind a 180° video
     float4 p12;      // clock: x 0 off, 1 in the scene, 2 fixed to the view; yz center, w half width (tan units)
     float4 p13;      // zoom of a 180°/360° video: where the eye stands (xyz) in the sphere it is on, radius 1
 };
@@ -112,15 +112,6 @@ static float3 to_screen(float3 w, float4 q) {
     return float3(v.x, q.z * v.y + q.w * v.z, -q.w * v.y + q.z * v.z);
 }
 
-// The photographed surroundings. ang is the angle one output pixel covers
-static float3 surroundings(texture2d<float> env, float3 w, float forward, float ang) {
-    constexpr sampler s(mag_filter::linear, min_filter::linear, mip_filter::linear,
-                        s_address::repeat, t_address::clamp_to_edge);
-    float2 uv = float2(atan2(w.x, -w.z) / (2.0 * PI) + forward, 0.5 - asin(clamp(w.y, -1.0, 1.0)) / PI);
-    float cosLat = max(sqrt(max(1.0 - w.y * w.y, 0.0)), 0.05);
-    float2 texels = float2(ang / cosLat * env.get_width() / (2.0 * PI), ang * env.get_height() / PI);
-    return env.sample(s, uv, level(max(log2(max(texels.x, texels.y)) - 0.25, 0.0))).rgb;
-}
 
 // Flat screen (mode 3): a rectangle across the forward axis, p.xy are its
 // half-sizes in tan units. p.z is the per-eye disparity that puts it at a
@@ -209,6 +200,28 @@ static float4 sample_catmull_rom(texture2d<float> tex, sampler s, float2 uv) {
              + tex.sample(s, float2(t12.x, t3.y), level(0)) * (w12.x * w3.y);
     float wsum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
     return r / wsum;
+}
+
+// What is around the picture. ang is the angle one output pixel covers; eye is
+// -1 for a photograph, the same for both eyes. Our own places have two pictures,
+// the left eye's above the right eye's
+static float3 surroundings(texture2d<float> env, float3 w, float forward, float ang, int eye) {
+    constexpr sampler s(mag_filter::linear, min_filter::linear, mip_filter::linear,
+                        s_address::repeat, t_address::clamp_to_edge);
+    float2 uv = float2(atan2(w.x, -w.z) / (2.0 * PI) + forward, 0.5 - asin(clamp(w.y, -1.0, 1.0)) / PI);
+    float cosLat = max(sqrt(max(1.0 - w.y * w.y, 0.0)), 0.05);
+    float rows = float(env.get_height()) * (eye < 0 ? 1.0 : 0.5);
+    float2 texels = float2(ang / cosLat * float(env.get_width()) / (2.0 * PI), ang * rows / PI);
+    float lod = max(log2(max(texels.x, texels.y)) - 0.25, 0.0);
+    if (eye >= 0) {
+        // not into the other eye's picture, however blurred
+        float edge = exp2(lod) / rows;
+        uv.y = clamp(uv.y, edge, 1.0 - edge) * 0.5 + (eye == 1 ? 0.5 : 0.0);
+    }
+    float t = saturate(lod * 2.0); // as in sample_video: sharp where it is seen 1:1
+    float3 lin = t > 0.0 ? env.sample(s, uv, level(lod)).rgb : float3(0.0);
+    float3 cub = t < 1.0 ? saturate(sample_catmull_rom(env, s, uv).rgb) : float3(0.0);
+    return mix(cub, lin, t);
 }
 
 // lod is the mip level of the luma plane; the 4:2:0 chroma plane is half
@@ -340,7 +353,7 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             }
             float3 around = float3(0.0);
             if (cover < 1.0 && (uni.p7.w > 0.0 || uni.p11.y > 0.0)) {
-                float3 photo = surroundings(env, w, uni.p11.x, pixAng);
+                float3 photo = surroundings(env, w, uni.p11.x, pixAng, uni.p11.z > 0.5 ? eye : -1);
                 around = photo * uni.p7.w;
                 if (hasVideo && uni.p11.y > 0.0) {
                     // The film lights the room: the blurred picture at the
@@ -408,7 +421,7 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             rim = seen ? rim : 0.0;
             float3 behind = float3(0.0);
             if (rim < 1.0 && uni.p11.w > 0.0) {
-                behind = surroundings(env, world, uni.p11.x, worldAng) * uni.p11.w;
+                behind = surroundings(env, world, uni.p11.x, worldAng, uni.p11.z > 0.5 ? eye : -1) * uni.p11.w;
             }
             if (rim <= 0.0) {
                 if (chromatic) {
@@ -964,7 +977,7 @@ struct Uniforms {
     var p8: SIMD4<Float> // subtitles: on, center (tan up), half-sizes in tan units
     var p9: SIMD4<Float> // web page cursor: on, uv
     var p10: SIMD4<Float> // flat screen's direction: cos/sin yaw, cos/sin pitch
-    var p11: SIMD4<Float> // surroundings: forward, light from the screen, unused, brightness behind 180°
+    var p11: SIMD4<Float> // surroundings: forward, light from the screen, two eyes, brightness behind 180°
     var p12: SIMD4<Float> // clock: where, center, half width
     var p13: SIMD4<Float> // zoom: where the eye stands in the video's sphere
 }
@@ -2285,7 +2298,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             p8: subtitle.params,
             p9: page && overlay?.pageWithMouse != nil ? SIMD4(1, web!.cursorUV.x, web!.cursorUV.y, 0) : .zero,
             p10: SIMD4(cosf(shownYaw), sinf(shownYaw), cosf(shownPitch ?? 0), sinf(shownPitch ?? 0)),
-            p11: SIMD4(room.forward, open ? room.shine : 0, 0, flat ? 0 : room.lightBehindVideo),
+            p11: SIMD4(room.forward, open ? room.shine : 0, room.place.isOurs ? 1 : 0, flat ? 0 : room.lightBehindVideo),
             p12: clockParams(flat: flat ? screen : .zero),
             p13: SIMD4(flat || !open ? .zero : shownEye, 0))
 

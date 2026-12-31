@@ -1,4 +1,4 @@
-// The places to watch in: 360° photographs around the screen; also the rules for
+// The places to watch in: 360° pictures around the screen; also the rules for
 // the mouse wheel, the screen's distance and the on-screen keyboard.
 // Foundation only — also built by `make test`
 import Foundation
@@ -15,15 +15,28 @@ struct Place: Equatable {
     var screenHeight: Float = 0
     var screenWidth: Float?
 
-    // The photographs come from Poly Haven (polyhaven.com), public domain (CC0)
+    // Made for the player (places/ in the repository), with a picture for each eye
+    var isOurs = false
+
+    // Ours are kept with the app's releases. The photographs come from Poly Haven
+    // (polyhaven.com), public domain (CC0)
     var download: URL? {
-        Place.builtIn.contains(id) ? nil
-            : URL(string: "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/\(id).jpg")
+        if Place.builtIn.contains(id) { return nil }
+        return URL(string: isOurs ? "https://github.com/MrPresident03/Vr-player/releases/download/places-1/\(id).jpg"
+                                  : "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/\(id).jpg")
     }
+
+    // How bright it is with nothing playing
+    var lightAlone: Float { isOurs || id == "space" ? 1 : min(1, light * 1.6) }
 
     static let builtIn: Set<String> = ["space", "dark"]
 
     static let all: [Place] = [
+        Place(id: "jupiter", name: "Jupiter", light: 0.5, screenHeight: -5, screenWidth: 52, isOurs: true),
+        Place(id: "saturn", name: "Saturn", light: 0.5, screenHeight: -5, screenWidth: 52, isOurs: true),
+        Place(id: "moon", name: "Moon", light: 0.4, screenHeight: 4, isOurs: true),
+        Place(id: "northern_lights", name: "Aurora", light: 0.6, screenHeight: 5, isOurs: true),
+        Place(id: "alps", name: "Mountains", light: 0.4, screenHeight: 5, isOurs: true),
         Place(id: "space", name: "Space", light: 0.3),
         Place(id: "cinema_hall", name: "Cinema", forward: 0.756, light: 0.3, screenHeight: 4, screenWidth: 54),
         Place(id: "theater_01", name: "Theatre", forward: 0.499, light: 0.3, screenHeight: 14, screenWidth: 60),
@@ -36,7 +49,7 @@ struct Place: Equatable {
         Place(id: "moonlit_golf", name: "Golf course", forward: 0.55, light: 0.75, screenHeight: 8),
     ]
 
-    static func named(_ id: String?) -> Place { all.first { $0.id == id } ?? all[0] }
+    static func named(_ id: String?) -> Place { all.first { $0.id == id } ?? Place(id: "space", name: "Space", light: 0.3) }
 
     // A finished download is a JPEG of a sensible size, not an error page
     static func isPhoto(_ start: Data, bytes: Int) -> Bool {

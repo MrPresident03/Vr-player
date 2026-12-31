@@ -338,11 +338,11 @@ final class UIOverlay {
 
     private func buildPlaceButtons() {
         guard let room = renderer?.room else { return }
-        let w = 184.0, h = 84.0
+        let w = 184.0, h = 58.0 // three rows of five
         buttons = Place.all.enumerated().map { i, place in
             let fetching = room.fetching.flatMap { $0.place == place ? $0.progress : nil }
             let mark = fetching.map { " \(Int($0 * 100))%" } ?? (room.isHere(place) ? "" : " ↓")
-            return Button(rect: CGRect(x: 24 + Double(i % 5) * (w + 14), y: Double(Self.texH) - 80 - h - Double(i / 5) * (h + 12),
+            return Button(rect: CGRect(x: 24 + Double(i % 5) * (w + 14), y: Double(Self.texH) - 76 - h - Double(i / 5) * (h + 8),
                                        width: w, height: h),
                           label: { place.name + mark }, action: .choosePlace(place), highlighted: place == room.wanted)
         }

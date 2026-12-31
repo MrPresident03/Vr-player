@@ -118,3 +118,20 @@ https://polyhaven.com
 The photographs of places (`Place.all` in `player/places.swift`) are HDRIs by
 Poly Haven's artists, released into the public domain (CC0). They are not part
 of the app: it fetches one when it is first chosen.
+
+## The player's own places
+
+The 360° pictures "Jupiter", "Saturn", "Moon", "Aurora" and "Mountains"
+(release `places-1`) are rendered with Blender by the scripts in `places/`. They
+contain:
+
+- Jupiter's and Saturn's maps from
+  [CelestiaContent](https://github.com/CelestiaProject/CelestiaContent),
+  © 2018–2019 Askaniy Anpilogov, NASA / JPL-Caltech / SSI / Southwest Research
+  Institute / Malin Space Science Systems / ASI / INAF / JIRAM / Björn Jónsson,
+  [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Changed: contrast and
+  colour, finer clouds added.
+- From [NASA 3D Resources](https://github.com/nasa/NASA-3D-Resources) (no
+  copyright): the Apollo 10 photograph of Earth, maps of Io and Europa, and the
+  models of the Apollo Lunar Module, Juno and Cassini. NASA has no part in this
+  player and doesn't endorse it.

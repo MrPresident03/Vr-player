@@ -6,7 +6,7 @@ A small, fast VR video player for a PlayStation VR2 connected to an Apple Silico
 - Side-by-side and top-and-bottom 3D, picked up from the file name, the file itself or the site
 - A small web browser on a big screen; **Watch in VR** wraps the page's playing video around you
 - Video goes from the Mac's hardware decoder straight to the headset, with no screen capture in between
-- Photographed places to watch in (a cinema, a theatre, under the Milky Way…), lit by the film, and a clock
+- Places to watch in, lit by the film: a space deck at Jupiter or Saturn, the Moon, under an aurora, in the mountains (with real depth), and photographs of a cinema, a theatre, a beach…; and a clock
 - Mouse and keyboard control; remembers your place and picture settings for each video
 
 ## Install
@@ -50,7 +50,7 @@ Both have sliders under **Zoom…** in the panel, and both are remembered for ea
 
 ### Places and the clock
 
-**Place…** in the panel changes what is around the screen. The photographs are fetched the first time you choose them (5–50 MB each) and kept on the Mac. **Room light** dims them. The clock can sit above the screen, stay in view, or be off.
+**Place…** in the panel changes what is around the screen. The first five are made for this player, with a picture for each eye. A place is fetched the first time you choose it (5–60 MB) and kept on the Mac. **Room light** dims them. The clock can sit above the screen, stay in view, or be off.
 
 ### Websites
 
@@ -84,4 +84,4 @@ Every push to `main` builds and releases the app on GitHub. On a Mac: `brew inst
 
 ## Credits
 
-Based on [GAV PSVR2 Player](https://github.com/GAVProject/gav-psvr2-player-mac) by Andrey Gerasimov and [nguyenthanhson's version](https://github.com/nguyenthanhson/gav-psvr2-player-mac) of it (MIT). The headset protocol comes from Monado, and the way web pages are drawn without screen capture from [Halliday](https://github.com/ThiagoTelho/halliday) by Thiago Telho; see [THIRD-PARTY.md](THIRD-PARTY.md). The photographs are from [Poly Haven](https://polyhaven.com) (CC0).
+Based on [GAV PSVR2 Player](https://github.com/GAVProject/gav-psvr2-player-mac) by Andrey Gerasimov and [nguyenthanhson's version](https://github.com/nguyenthanhson/gav-psvr2-player-mac) of it (MIT). The headset protocol comes from Monado, and the way web pages are drawn without screen capture from [Halliday](https://github.com/ThiagoTelho/halliday) by Thiago Telho; see [THIRD-PARTY.md](THIRD-PARTY.md). The photographs are from [Poly Haven](https://polyhaven.com) (CC0). Our own places use maps, photographs and models from NASA; Jupiter's and Saturn's maps are by Askaniy Anpilogov, with NASA / JPL-Caltech / SSI / SwRI / MSSS / ASI / INAF / JIRAM and Björn Jónsson (CC BY 3.0).
