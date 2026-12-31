@@ -101,6 +101,9 @@ run zoom-again 10 "$PWD/work/Zoom clip_180_SBS.mp4"
 run zoom-depth 13 "$PWD/work/Zoom clip_180_SBS.mp4" --zoom 100 20
 run zoom-ball 13 "$PWD/work/ball_360_mono.mp4" --zoom 60 4
 run zoom-panel 8 "$PWD/work/Zoom clip_180_SBS.mp4" --panel screen "$PWD/out/shown-zoom.png"
+# macOS asking for access: the list takes long, the window about it comes and goes
+run slow-list 7 --slow-list 30 --monitor-window
+run slow-done 14 --slow-list 5 --monitor-window
 # The AI test of a small 180° video: a few frames, then the finished file by itself
 ffmpeg -v error -y -t 5 -i work/clip.mp4 -vf scale=640:320 -c:v libx264 -crf 24 -an "work/Small_180_SBS.mp4"
 run ai-test 170 "$PWD/work/Small_180_SBS.mp4" --ai-test 0.1
@@ -153,6 +156,8 @@ has place-film "\\[room\\] Cinema, 4096×2048"
 has place-missing "can't fetch Lake pier: answer 404"
 has ai-test "\\[ai\\] done: Small_180_SBS AI test.mp4"
 has ai-test "half-equirect 180°, stereo SBS"
+has slow-list "window about access opened"
+has slow-done "macOS has its answer"
 has ai-test "ready after"
 has ai-test "ms per square"
 if [[ ai-test =~ ^($ONLY) ]]; then

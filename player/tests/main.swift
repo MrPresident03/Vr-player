@@ -454,5 +454,18 @@ for i in 0..<240 { saved.report(raw: SIMD3(0, 0, i < 60 ? 0 : 0.1), orientation:
 check(HeadAxes(saved: "7").quarter == nil && HeadAxes(saved: "2").saved == "2"
       && size3(saved.eyes(orientation: level, ahead: 0, dt: 0, limit: 0.6)) < 0.001, "a jump of the tracking is no movement")
 
+// MARK: - macOS asks before a folder is read
+
+func asksFor(_ path: String) -> String? { DiskAccess.guarded(path, home: "/Users/me") }
+check(asksFor("/Users/me/Downloads/VR") == "/Users/me/Downloads" && asksFor("/Users/me/Desktop") == "/Users/me/Desktop"
+      && asksFor("/Volumes/Films/a/b") == "/Volumes/Films" && asksFor("/Users/me/Library/Mobile Documents/x") != nil, "folders macOS asks about")
+check(asksFor("/Users/me/Movies") == nil && asksFor("/Users/me") == nil && asksFor("/Volumes") == nil && asksFor("/") == nil
+      && asksFor("/Users/me/Downloads2") == nil, "folders it does not ask about")
+func inHeadset(worn: Bool = true, _ access: DiskAccess = .none, dialog: Bool = false) -> Bool {
+    DiskAccess.mouseInHeadset(worn: worn, hasHeadset: true, dialog: dialog, cameras: false, access: access)
+}
+check(inHeadset() && !inHeadset(.mayAsk) && inHeadset(.asking) && !inHeadset(worn: false, .asking) && !inHeadset(dialog: true),
+      "the mouse is on the monitor when macOS asks, and the menu in the headset still works while it waits")
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

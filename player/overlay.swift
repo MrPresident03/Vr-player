@@ -90,9 +90,8 @@ final class UIOverlay {
     var onOpenWeb: (() -> Void)?
     var onAITest: (() -> Void)?
     var aiTestLabel = "AI test"
-    // true — window on top of everything (normal mode), false — lower it
-    // so the system access dialog doesn't end up under our window
-    var onWindowLevelRequest: ((Bool) -> Void)?
+    // macOS may be about to ask for access, is asking, or has its answer
+    var onAccess: ((DiskAccess) -> Void)?
 
     private var mode = PanelMode.controls
     private var buttons: [Button] = []
@@ -143,7 +142,12 @@ final class UIOverlay {
     private var loadStarted = 0.0
     private var loadToken = 0
     private var mouseCaptured = false
-    private var releasedForDialog = false
+    // Whether macOS is asking (or may be about to ask) if we can read a folder
+    private var access = DiskAccess.none
+    private var hinted = false // the window about it is on the monitor
+    private var readable: Set<String> = [] // the folders it has let us read
+    // `--slow-list <seconds>` (automated checks): as if macOS was asking
+    static var slowList = 0.0
     // Headset on the head (proximity sensor): headset off means normal work
     // at the Mac — don't touch the mouse and don't wake the panel
     private var hmdWorn = true
@@ -669,8 +673,25 @@ final class UIOverlay {
         buildPickerButtons()
         redrawSoon()
 
+        // The question comes up where the mouse and the active window are: both
+        // have to be on the monitor by then
+        let resolved = dir.resolvingSymlinksInPath().path
+        let guarded = DiskAccess.guarded(resolved, home: FileManager.default.homeDirectoryForCurrentUser.path)
+        let mayAsk = guarded.map { !readable.contains($0) } ?? false || Self.slowList > 0
+        if mayAsk {
+            access = .mayAsk
+            updateMouse(moved: false)
+            onAccess?(.mayAsk)
+        } else if access == .mayAsk {
+            access = .none
+        }
+
         let exts = videoExtensions
-        DispatchQueue.global(qos: .userInitiated).async {
+        let slow = Self.slowList
+        Self.slowList = 0
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + (mayAsk ? 0.3 : 0)) {
+            if slow > 0 { Thread.sleep(forTimeInterval: slow) }
+            var denied = false
             var entries: [PickerEntry] = []
             if dir.path == "/" {
                 // Above the root — list of mounted drives
@@ -683,9 +704,14 @@ final class UIOverlay {
 
             // Resolve symlinks: /Volumes/Macintosh HD points to /
             let target = dir.resolvingSymlinksInPath()
-            let contents = (try? FileManager.default.contentsOfDirectory(
-                at: target, includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles])) ?? []
+            var contents: [URL] = []
+            do {
+                contents = try FileManager.default.contentsOfDirectory(
+                    at: target, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+            } catch {
+                denied = (error as? CocoaError)?.code == .fileReadNoPermission
+                print("[player] can't read \(target.path): \(error.localizedDescription)")
+            }
 
             var dirs: [PickerEntry] = []
             var files: [PickerEntry] = []
@@ -713,19 +739,32 @@ final class UIOverlay {
             entries += dirs.sorted(by: byName) + files.sorted(by: byName)
 
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.loadToken == token else { return }
+                guard let self else { return }
+                if let guarded, !denied { self.readable.insert(guarded) }
+                guard self.loadToken == token else { return }
                 self.pickerEntries = entries
                 self.loading = false
                 self.restoreScroll()
-                if self.releasedForDialog {
-                    self.releasedForDialog = false
-                    self.onWindowLevelRequest?(true)
-                    self.clearOSD() // dialog answered — remove the hint
+                self.settleAccess()
+                if denied {
+                    self.showOSD("macOS doesn't let VR Player read this folder. See the window on your monitor", duration: 10)
+                    self.hinted = true // goes with the next folder that can be read
+                    self.onAccess?(.asking)
                 }
                 self.buildPickerButtons()
                 self.redrawSoon()
             }
         }
+    }
+
+    // Answered, or another folder was opened meanwhile
+    private func settleAccess() {
+        access = .none
+        guard hinted else { return }
+        hinted = false
+        print("[player] macOS has its answer")
+        clearOSD()
+        onAccess?(.none)
     }
 
     private func buildPickerButtons() {
@@ -861,19 +900,15 @@ final class UIOverlay {
             }
         }
 
-        // Volume read is taking long: macOS showed an access prompt on the
-        // monitor. The dialog steals focus from the app, so this check goes
-        // before all the NSApp.isActive and panel-visibility exits — otherwise
-        // the hint wouldn't show exactly when it is needed
-        if loading && !releasedForDialog && CACurrentMediaTime() - loadStarted > 1.5 {
-            releasedForDialog = true
-            // Lower the window: the access dialog could be under it
-            onWindowLevelRequest?(false)
-            // Stays until the dialog is answered (cleared at the end of loadDir)
-            showOSD("Confirm access in the dialog on the main monitor", duration: 3600)
-            print("[player] Volume read is taking long — macOS is probably waiting for access permission.")
-            print("[player] The dialog should appear on the monitor; if it is not there, click")
-            print("[player] \"Open access settings\" in the hint window on the monitor.")
+        // Reading takes long: macOS is asking on the monitor. That takes the focus
+        // from the app, so this comes before everything that depends on it
+        if loading && access != .asking && CACurrentMediaTime() - loadStarted > 2 {
+            access = .asking
+            hinted = true
+            print("[player] reading a folder takes long: macOS is probably asking for access")
+            // Stays until it is answered
+            showOSD("macOS asks about your videos. Take the headset off and click Allow", duration: 3600)
+            onAccess?(.asking)
         }
 
         // Without an open video the hidden panel means an empty gray scene:
@@ -959,8 +994,8 @@ final class UIOverlay {
     private func updateMouse(moved: Bool) {
         // Free for the monitor: headset off, no headset, a dialog there, or the
         // cameras are on to look at the room (and perhaps the Mac)
-        let ours = hmdWorn && vrFrameCG != nil && !releasedForDialog && NSApp.modalWindow == nil
-            && renderer?.passthrough?.active != true
+        let ours = DiskAccess.mouseInHeadset(worn: hmdWorn, hasHeadset: vrFrameCG != nil, dialog: NSApp.modalWindow != nil,
+                                             cameras: renderer?.passthrough?.active == true, access: access)
         if NSApp.isActive {
             behindSince = nil
             comebacks = 0
@@ -973,7 +1008,7 @@ final class UIOverlay {
         if ours && NSApp.isActive {
             captureMouse()
         } else {
-            releaseMouse(restorePosition: !releasedForDialog)
+            releaseMouse()
         }
     }
 
@@ -1023,14 +1058,23 @@ final class UIOverlay {
         setCursorHidden(true)
     }
 
-    private func releaseMouse(restorePosition: Bool = true) {
-        guard mouseCaptured else { return }
+    private func releaseMouse() {
+        // macOS puts its question where the mouse is: never on the headset's display
+        let stranded = access == .mayAsk && vrFrameCG.map { $0.contains(CGEvent(source: nil)?.location ?? .zero) } == true
+        guard mouseCaptured || stranded else { return }
         mouseCaptured = false
         CGAssociateMouseAndMouseCursorPosition(1)
         setCursorHidden(false)
-        if restorePosition, let pos = savedMousePos {
+        if let pos = savedMousePos ?? monitorCentre {
             CGWarpMouseCursorPosition(pos)
         }
+    }
+
+    private var monitorCentre: CGPoint? {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 8), count: UInt32 = 0
+        guard CGGetActiveDisplayList(8, &ids, &count) == .success else { return nil }
+        let frames = ids.prefix(Int(count)).map { CGDisplayBounds($0) }
+        return frames.first { $0 != vrFrameCG }.map { CGPoint(x: $0.midX, y: $0.midY) }
     }
 
     private func show() {

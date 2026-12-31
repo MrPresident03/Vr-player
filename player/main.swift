@@ -3005,8 +3005,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 renderer?.overlay?.showForCheck(checkPanel.page, to: checkPanel.file)
             }
         }
-        overlay.onWindowLevelRequest = { [weak self] onTop in
-            onTop ? self?.hideAccessHelper() : self?.showAccessHelper()
+        overlay.onAccess = { [weak self] access in
+            switch access {
+            case .mayAsk: self?.faceMonitor()
+            case .asking: self?.showAccessHelper()
+            case .none: self?.hideAccessHelper()
+            }
         }
         renderer.overlay = overlay
         renderer.tracker.onPositionFound = { [weak overlay] in
@@ -3467,48 +3471,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.sweeper = sweeper
     }
 
-    // macOS shows the system access prompt on the active window's screen.
-    // Our window is in the headset, so while waiting we open a helper window
-    // on the regular monitor: the dialog will appear there too.
+    // macOS shows its question about access where the active window is, and the
+    // headset's window never is: before a folder is read, the window on the
+    // monitor becomes the active one
+    private func faceMonitor() {
+        guard let control = controlWindow else { return }
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        if !control.isKeyWindow { control.makeKeyAndOrderFront(nil) }
+    }
+
+    // It is asking: say on the monitor what to do about it
     private func showAccessHelper() {
-        window.level = .normal
+        // Should the question be on the headset's display after all, it must not
+        // be under our window
+        if !runningInPreview { window.level = .normal }
         guard accessHelperWindow == nil else { return }
 
         let deskScreen = NSScreen.screens.first { !$0.localizedName.localizedCaseInsensitiveContains("PS VR2") }
             ?? NSScreen.main!
-        let size = NSSize(width: 520, height: 150)
+        let size = NSSize(width: 540, height: 262)
         let frame = NSRect(
             x: deskScreen.frame.midX - size.width / 2,
-            y: deskScreen.frame.midY - size.height / 2,
+            y: deskScreen.frame.midY - size.height - 40, // below the question, which is in the middle
             width: size.width, height: size.height)
 
         let helper = NSWindow(
             contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false,
             screen: deskScreen)
         helper.isReleasedWhenClosed = false
-        helper.title = "VR Player — Disk Access"
+        helper.title = "VR Player — Access to your videos"
         helper.level = .floating
 
         let label = NSTextField(wrappingLabelWithString:
-            "Waiting for disk access.\n\n"
-            + "Allow access in the system prompt if it appeared. "
-            + "If there is no prompt, press the button below: \"Full Disk Access\" "
-            + "and the app folder will open. Add VR Player.app with the \"+\" button, "
-            + "enable the toggle, then pick the disk again.")
+            "macOS has to let VR Player read the folder with your videos. It asks again after every update.\n\n"
+            + "1.  Look for a small window that asks about it and click Allow.\n\n"
+            + "2.  If there is none: click “Open access settings” and switch VR Player on. "
+            + "If it is on already, that was for the last version: remove it with “–”, add it again with “+”, "
+            + "then click “Restart VR Player”.")
         label.frame = NSRect(x: 20, y: 60, width: size.width - 40, height: size.height - 76)
         label.font = .systemFont(ofSize: 13)
         helper.contentView?.addSubview(label)
 
-        let button = NSButton(title: "Open access settings", target: self,
-                              action: #selector(openFullDiskAccess))
-        button.frame = NSRect(x: 20, y: 16, width: 240, height: 32)
-        button.bezelStyle = .rounded
-        helper.contentView?.addSubview(button)
+        for (i, (title, action)) in [("Open access settings", #selector(openFullDiskAccess)),
+                                     ("Restart VR Player", #selector(restart))].enumerated() {
+            let button = NSButton(title: title, target: self, action: action)
+            button.frame = NSRect(x: 20 + i * 250, y: 16, width: 240, height: 32)
+            button.bezelStyle = .rounded
+            helper.contentView?.addSubview(button)
+        }
 
-        helper.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        helper.orderFrontRegardless()
         accessHelperWindow = helper
-        print("[player] Access-waiting window opened on the monitor")
+        print("[player] window about access opened on the monitor")
+    }
+
+    // What was allowed in the settings counts from the next start
+    @objc private func restart() {
+        let again = Process()
+        again.executableURL = URL(fileURLWithPath: "/bin/sh")
+        again.arguments = ["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$0\"",
+                           Bundle.main.bundlePath, "\(ProcessInfo.processInfo.processIdentifier)"]
+        try? again.run()
+        print("[player] restarting")
+        NSApp.terminate(nil)
     }
 
     @objc private func openFullDiskAccess() {
@@ -3525,6 +3550,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             helper.orderOut(nil)
             accessHelperWindow = nil
         }
+        if runningInPreview { return }
         window.level = .mainMenu + 1
         window.orderFrontRegardless()
         if let control = controlWindow {
@@ -4014,6 +4040,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--lean") {
     let cm = CommandLine.arguments.dropFirst(i + 1).prefix(3).compactMap(Float.init)
     if cm.count == 3 { HeadTracker.pretended = SIMD3(cm[0], cm[1], cm[2]) / 100 }
 }
+UIOverlay.slowList = argument(after: "--slow-list").flatMap(Double.init) ?? 0
 delegate.checkAITest = argument(after: "--ai-test").flatMap(Double.init)
 if let page = argument(after: "--panel"), let file = argument(after: page) {
     delegate.checkPanel = (page, URL(fileURLWithPath: file))

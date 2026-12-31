@@ -14,6 +14,7 @@ A small, fast VR video player for a PlayStation VR2 connected to an Apple Silico
 1. Download `VR-Player.dmg` from the [latest release](../../releases/latest).
 2. Open it and drag **VR Player** into **Applications**.
 3. Open it. macOS will refuse the first time, because the app isn't signed with a paid Apple developer account. Go to System Settings → Privacy & Security, scroll down and click **Open Anyway**.
+4. If your videos are in Downloads, Documents, on the Desktop or on another drive, macOS asks whether VR Player may read them. Click **Allow** on the monitor. It asks again after every update. If the list in the headset stays empty, a window on the monitor says what to do.
 
 Needs macOS 15 or later. The headset's USB cable needs a USB 3 port or adapter. MKV files also need `brew install ffmpeg`.
 

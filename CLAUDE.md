@@ -89,6 +89,7 @@ One fullscreen-triangle pass. The Metal shader is an inline string (`shaderSourc
 
 ### Windows and input
 
+- macOS asks before Desktop, Documents, Downloads, iCloud or another drive is read, and again after every update (ad-hoc signature). The question comes up where the mouse and the active window are; on the headset's display nobody can answer it (0.1.18: the list then waited for ever and the mouse was let go, so the menu was dead). `DiskAccess` (Foundation only, covered by the checks): before such a folder is read for the first time (`.mayAsk`) the mouse goes to the monitor and `faceMonitor` makes the window there the active one; after 2 s (`.asking`) a window there says what to do, and the mouse belongs to whoever wears the headset again. Full disk access given in the settings counts only from the next start. `--slow-list <seconds>` pretends that macOS is asking.
 - Every `NSWindow` kept in a property needs `isReleasedWhenClosed = false`: closing the preview window once left `window` dangling (crash in 0.1.16 when the disk dialog was answered).
 - The headset window is borderless, above the menu bar, and intentionally never becomes key. Keyboard focus lives in the remote/status window on the regular monitor so system permission dialogs open where the user can see them; keys reach `PlayerView` through a local `NSEvent` monitor.
 - `WindowSweeper` (`sweeper.swift`) uses the Accessibility API to move stray windows off the headset display.
