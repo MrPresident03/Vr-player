@@ -39,6 +39,11 @@ While you wear the headset the mouse belongs to it. Take the headset off and it 
 
 **Screen…** in the panel has sliders for all of it. Over a web page the panel is behind the gear.
 
+### If it makes you queasy
+
+- Keep the screen small enough to see all four of its edges, 55–70°. A picture that fills the whole view feels like moving whenever the camera moves.
+- The screen and the room stay in place when you lean. The player first learns how your headset reports its position: look around a few times until it says so. **Leaning** under **Screen…** turns it off. 180°/360° videos can't do this.
+
 ### When a VR video is too close
 
 Some 180° videos are filmed so close that your eyes have to cross. Look at what is too close, then:

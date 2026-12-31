@@ -342,5 +342,117 @@ check(typed.index(at: -5) { Double($0.count * 10) } == 0 && typed.index(at: 34) 
 typed.selectAll(); typed.delete(); typed.delete(); typed.deleteForward()
 check(typed.text.isEmpty && !typed.isAllSelected && typed.place == 0, "an empty address")
 
+// MARK: - Frames on their way to the display
+
+struct Dice: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
+
+// A display at 120 Hz that shows one frame per refresh, `usual` refreshes after
+// the time the display link named, and at `hiccups` nothing new
+func display(usual: Int, seconds: Double, hiccups: [Double]) -> (late: Double, missed: Int, leftOut: Int, wrong: Int) {
+    let period = 1.0 / 120
+    var frames = FrameQueue(period: period), shown = -1.0, hiccups = hiccups
+    var reports: [(at: Double, frame: Int)] = []
+    var late = 0, missed = 0, leftOut = 0, wrong = 0, drawn = 0
+    for i in 0..<Int(seconds / period) {
+        let now = Double(i) * period, named = now + 0.0113
+        while let r = reports.first, r.at + 0.002 < now {
+            reports.removeFirst()
+            frames.seen(r.frame, at: r.at, now: now)
+        }
+        if frames.shouldSkip(at: now) {
+            leftOut += 1
+            continue
+        }
+        var time = max(named + Double(usual) * period, shown + period)
+        if let h = hiccups.first, h < now {
+            hiccups.removeFirst()
+            time += period
+        }
+        if abs(frames.expected(named: named, now: now) - time) > period / 2 { wrong += 1 }
+        if shown > 0 { missed += Int(((time - shown) / period).rounded()) - 1 }
+        shown = time
+        late += Int(((time - named) / period).rounded())
+        drawn += 1
+        reports.append((time, frames.drew(named: named, now: now)))
+    }
+    return (Double(late) / Double(drawn), missed, leftOut, wrong)
+}
+let calm = display(usual: 1, seconds: 30, hiccups: [])
+check(calm.late == 1 && calm.missed == 0 && calm.leftOut == 0 && calm.wrong == 0, "a calm display is left alone")
+let uneasy = display(usual: 1, seconds: 60, hiccups: (0..<30).map { 1 + Double($0) * 1.9 })
+check(uneasy.late < 1.05 && uneasy.missed == 30 && uneasy.leftOut == 30 && uneasy.wrong < 160,
+      "after a missed refresh the queue is short again at once, and nothing more is lost \(uneasy)")
+let slower = display(usual: 2, seconds: 120, hiccups: [])
+check(slower.leftOut < 20 && slower.missed == slower.leftOut && slower.wrong < 100, "a display that is always later is not fought \(slower)")
+var other = FrameQueue(period: 1.0 / 120)
+other.period = 1.0 / 90
+check(abs(other.expected(named: 10, now: 9.99) - (10 + 1.0 / 90)) < 1e-9, "at another refresh rate")
+
+// MARK: - Where the head is
+
+func product(_ a: SIMD4<Float>, _ b: SIMD4<Float>) -> SIMD4<Float> {
+    SIMD4(a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+          a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z)
+}
+check(size3(turned(SIMD3(0, 0, -1), by: SIMD4(0, sin(.pi / 4), 0, cos(.pi / 4))) - SIMD3(-1, 0, 0)) < 1e-6, "turning left looks to the left")
+func size3(_ v: SIMD3<Float>) -> Float { (v * v).sum().squareRoot() }
+
+// Somebody looks around and leans about for three minutes, with the
+// headset's axes turned by so many quarters. How far does the head move within
+// half a second, and how far what should stand still?
+func somebody(quarter: Int, looksAround: Bool) -> (axes: String?, head: Float, room: Float) {
+    var dice = Dice(state: 5), waves: [SIMD3<Float>] = []
+    for _ in 0..<15 {
+        waves.append(SIMD3(.random(in: 0.05...0.45, using: &dice), .random(in: 0...6.28, using: &dice), .random(in: 0.5...1, using: &dice)))
+    }
+    func wave(_ i: Int, _ t: Double) -> Float {
+        (0..<3).reduce(Float(0)) { $0 + waves[i * 3 + $1].z * sin(2 * .pi * waves[i * 3 + $1].x * Float(t) + waves[i * 3 + $1].y) } / 2
+    }
+    let turning: Float = looksAround ? 0.5 : 0.03
+    func q(_ t: Double) -> SIMD4<Float> {
+        let yaw = turning * wave(0, t) + 0.7, pitch = turning / 2 * wave(1, t)
+        return product(SIMD4(0, sin(yaw / 2), 0, cos(yaw / 2)), SIMD4(sin(pitch / 2), 0, 0, cos(pitch / 2)))
+    }
+    func neck(_ t: Double) -> SIMD3<Float> { SIMD3(wave(2, t), wave(3, t) / 2, wave(4, t)) * 0.05 + SIMD3(1.3, 0.2, -2.1) }
+    func eyes(_ t: Double) -> SIMD3<Float> { neck(t) + turned(SIMD3(0, 0.085, -0.09), by: q(t)) }
+    var head = HeadPosition(), off: [SIMD3<Float>] = [], real: [SIMD3<Float>] = []
+    for i in 0..<(120 * 180) {
+        let now = Double(i) / 120
+        if i % 2 == 0 {
+            let then = now - 0.03
+            let place = HeadAxes.turn(neck(then) + turned(SIMD3(0, 0.085, -0.195), by: q(then)), quarter: 4 - quarter)
+            head.report(raw: SIMD3(-place.z, place.y, place.x), orientation: q(then), time: then, worn: true)
+        }
+        let seen = now + 0.024
+        let at = head.eyes(orientation: q(seen), ahead: seen - (Double(i / 2 * 2) / 120 - 0.03), dt: 1.0 / 120, limit: 0.6)
+        guard now > 160 else { continue }
+        off.append(eyes(seen) - at)
+        real.append(eyes(seen))
+    }
+    func wander(_ v: [SIMD3<Float>]) -> Float { (0..<(v.count - 60)).map { size3(v[$0 + 60] - v[$0]) }.max() ?? 0 }
+    return (head.axes.saved, wander(real), wander(off))
+}
+for quarter in 0..<4 {
+    let s = somebody(quarter: quarter, looksAround: true)
+    check(s.axes == "\(quarter)u" && s.room < 0.12 * s.head, "leaning, axes turned by \(quarter): \(s)")
+}
+let still = somebody(quarter: 0, looksAround: false)
+check(still.axes == nil && abs(still.room - still.head) < 1e-6, "without proof of the axes the position is not used \(still)")
+var saved = HeadPosition(axes: HeadAxes(saved: "0u"))
+let level = SIMD4<Float>(0, 0, 0, 1)
+for i in 0..<240 { saved.report(raw: SIMD3(0, 0, i < 60 ? 0 : 0.1), orientation: level, time: Double(i) / 60, worn: true)
+    _ = saved.eyes(orientation: level, ahead: 0, dt: 0.016, limit: 0.6) }
+check(HeadAxes(saved: "7").quarter == nil && HeadAxes(saved: "2").saved == "2"
+      && size3(saved.eyes(orientation: level, ahead: 0, dt: 0, limit: 0.6)) < 0.001, "a jump of the tracking is no movement")
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

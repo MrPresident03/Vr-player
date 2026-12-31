@@ -12,7 +12,12 @@ final class WindowSweeper {
     private var timer: Timer?
     // Avoid spamming plates every 2 s about the same window
     private var reported: [String: Double] = [:]
-    // app name, whether the move succeeded
+    // Asking macOS and other apps about their windows can take many milliseconds:
+    // not on the main thread, which draws the headset's picture
+    private let queue = DispatchQueue(label: "sweeper", qos: .utility)
+    private let lock = NSLock()
+    private var busy = false
+    // app name, whether the move succeeded; on the main thread
     var onStray: ((String, Bool) -> Void)?
 
     init(vrFrame: CGRect, targetFrame: CGRect) {
@@ -22,7 +27,11 @@ final class WindowSweeper {
 
     func start() {
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            self?.sweep()
+            guard let self, self.lock.withLock({ defer { self.busy = true }; return !self.busy }) else { return }
+            self.queue.async {
+                self.sweep()
+                self.lock.withLock { self.busy = false }
+            }
         }
     }
 
@@ -50,7 +59,7 @@ final class WindowSweeper {
             let now = CACurrentMediaTime()
             if moved || (reported[key] ?? -1e9) + 30 < now {
                 reported[key] = now
-                onStray?(name, moved)
+                DispatchQueue.main.async { [weak self] in self?.onStray?(name, moved) }
             }
         }
     }

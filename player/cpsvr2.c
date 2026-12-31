@@ -617,6 +617,18 @@ int psvr2_get_pose(float quat_wxyz[4], float pos_xyz[3])
 	return have;
 }
 
+int psvr2_get_slam(float quat_wxyz[4], float pos_xyz[3], uint32_t *vts_us, double *age_s)
+{
+	pthread_mutex_lock(&g_lock);
+	memcpy(quat_wxyz, g_quat, sizeof(g_quat));
+	memcpy(pos_xyz, g_pos, sizeof(g_pos));
+	*vts_us = g_slam_vts;
+	*age_s = monotonic_s() - g_slam_time;
+	int have = pose_valid();
+	pthread_mutex_unlock(&g_lock);
+	return have;
+}
+
 int psvr2_get_status(int *proximity, int *ipd_mm)
 {
 	pthread_mutex_lock(&g_lock);

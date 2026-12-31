@@ -35,6 +35,10 @@ int psvr2_connected(void);
  * quat_wxyz: w, x, y, z as in the USB packet; pos_xyz: meters. Returns 1 if the pose is valid. */
 int psvr2_get_pose(float quat_wxyz[4], float pos_xyz[3]);
 
+/* The same with the headset's own time of the pose (microseconds, wraps around;
+ * a new value is a new pose) and how long ago it arrived. */
+int psvr2_get_slam(float quat_wxyz[4], float pos_xyz[3], uint32_t *vts_us, double *age_s);
+
 /* Proximity sensor (headset is worn) and IPD in mm. */
 int psvr2_get_status(int *proximity, int *ipd_mm);
 

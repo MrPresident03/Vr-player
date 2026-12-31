@@ -17,6 +17,10 @@ struct Place: Equatable {
 
     // Made for the player (places/ in the repository), with a picture for each eye
     var isOurs = false
+    // When you lean, near things move more than far ones: how deep the floor lies
+    // below the eyes, and how far away the walls are (0 — no walls), in metres
+    var floor: Float = 1.5
+    var reach: Float = 0
 
     // Ours are kept with the app's releases. The photographs come from Poly Haven
     // (polyhaven.com), public domain (CC0)
@@ -32,15 +36,15 @@ struct Place: Equatable {
     static let builtIn: Set<String> = ["space", "dark"]
 
     static let all: [Place] = [
-        Place(id: "jupiter", name: "Jupiter", light: 0.5, screenHeight: -5, screenWidth: 52, isOurs: true),
-        Place(id: "saturn", name: "Saturn", light: 0.5, screenHeight: -5, screenWidth: 52, isOurs: true),
-        Place(id: "moon", name: "Moon", light: 0.4, screenHeight: 4, isOurs: true),
-        Place(id: "northern_lights", name: "Aurora", light: 0.6, screenHeight: 5, isOurs: true),
-        Place(id: "alps", name: "Mountains", light: 0.4, screenHeight: 5, isOurs: true),
-        Place(id: "space", name: "Space", light: 0.3),
-        Place(id: "cinema_hall", name: "Cinema", forward: 0.756, light: 0.3, screenHeight: 4, screenWidth: 54),
-        Place(id: "theater_01", name: "Theatre", forward: 0.499, light: 0.3, screenHeight: 14, screenWidth: 60),
-        Place(id: "fireplace", name: "Fireside", forward: 0.36, light: 0.55, screenHeight: 4),
+        Place(id: "jupiter", name: "Jupiter", light: 0.5, screenHeight: -5, screenWidth: 52, isOurs: true, floor: 1.18),
+        Place(id: "saturn", name: "Saturn", light: 0.5, screenHeight: -5, screenWidth: 52, isOurs: true, floor: 1.18),
+        Place(id: "moon", name: "Moon", light: 0.4, screenHeight: 4, isOurs: true, floor: 1.55),
+        Place(id: "northern_lights", name: "Aurora", light: 0.6, screenHeight: 5, isOurs: true, floor: 1.32),
+        Place(id: "alps", name: "Mountains", light: 0.4, screenHeight: 5, isOurs: true, floor: 1.32),
+        Place(id: "space", name: "Space", light: 0.3, floor: 1e6),
+        Place(id: "cinema_hall", name: "Cinema", forward: 0.756, light: 0.3, screenHeight: 4, screenWidth: 54, reach: 9),
+        Place(id: "theater_01", name: "Theatre", forward: 0.499, light: 0.3, screenHeight: 14, screenWidth: 60, reach: 12),
+        Place(id: "fireplace", name: "Fireside", forward: 0.36, light: 0.55, screenHeight: 4, reach: 3.5),
         Place(id: "shanghai_bund", name: "City lights", forward: 0.62, light: 0.6, screenHeight: 10),
         Place(id: "dark", name: "Dark", light: 0),
         Place(id: "rogland_clear_night", name: "Milky Way", forward: 0.66, light: 0.9, screenHeight: 10),
@@ -49,7 +53,7 @@ struct Place: Equatable {
         Place(id: "moonlit_golf", name: "Golf course", forward: 0.55, light: 0.75, screenHeight: 8),
     ]
 
-    static func named(_ id: String?) -> Place { all.first { $0.id == id } ?? Place(id: "space", name: "Space", light: 0.3) }
+    static func named(_ id: String?) -> Place { all.first { $0.id == id } ?? all.first { $0.id == "space" }! }
 
     // A finished download is a JPEG of a sensible size, not an error page
     static func isPhoto(_ start: Data, bytes: Int) -> Bool {

@@ -51,7 +51,7 @@ final class UIOverlay {
         case toggleFlip, fovDown, fovUp
         case cycleSpeed
         case slider(Slider)
-        case showScreen, showPlace, settingsDone, screenReset
+        case showScreen, showPlace, settingsDone, screenReset, toggleLeaning
         case choosePlace(Place), setClock(ClockPlace)
     }
 
@@ -329,10 +329,15 @@ final class UIOverlay {
         buttons = (sliders + [("Brightness", .brightness)]).enumerated().map { i, row in
             Button(rect: rowOfSettings(i), label: { row.0 }, action: .slider(row.1))
         }
-        let w = 314.0
-        for (i, button) in [("Reset", ButtonAction.screenReset), ("Place…", .showPlace), ("Done", .settingsDone)].enumerated() {
+        var row: [(() -> String, ButtonAction)] = [({ "Reset" }, .screenReset), ({ "Place…" }, .showPlace), ({ "Done" }, .settingsDone)]
+        if flat {
+            // Does the screen stay in place when you lean?
+            row.insert(({ [weak self] in self?.renderer?.tracker.leaning ?? true ? "Leaning: on" : "Leaning: off" }, .toggleLeaning), at: 1)
+        }
+        let w = (976.0 - 17 * Double(row.count - 1)) / Double(row.count)
+        for (i, button) in row.enumerated() {
             buttons.append(Button(rect: CGRect(x: 24 + Double(i) * (w + 17), y: 14, width: w, height: 60),
-                                  label: { button.0 }, action: button.1))
+                                  label: button.0, action: button.1))
         }
     }
 
@@ -1165,6 +1170,10 @@ final class UIOverlay {
             closeSettings()
         case .screenReset:
             renderer?.resetScreen()
+            redrawSoon()
+        case .toggleLeaning:
+            renderer?.tracker.leaning.toggle()
+            print("[head] leaning: \(renderer?.tracker.leaning ?? true ? "on" : "off")")
             redrawSoon()
         case .choosePlace(let place):
             renderer?.room.choose(place)

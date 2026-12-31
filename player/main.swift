@@ -58,6 +58,9 @@ struct Uniforms {
                      // z a picture for each eye, w their brightness behind a 180° video
     float4 p12;      // clock: x 0 off, 1 in the scene, 2 fixed to the view; yz center, w half width (tan units)
     float4 p13;      // zoom of a 180°/360° video: where the eye stands (xyz) in the sphere it is on, radius 1
+    float4 p14;      // where the head has moved to (xyz, metres), w: 1 / how far away what stands around is
+    float4 p15;      // x: 1 / the flat screen's distance (metres), y: the floor of the place below the eyes (metres)
+    float4 p16;      // where the head has moved to, as seen from the panel (xyz, in units of its distance)
 };
 
 constant float FX = 0.3585564;
@@ -112,18 +115,24 @@ static float3 to_screen(float3 w, float4 q) {
     return float3(v.x, q.z * v.y + q.w * v.z, -q.w * v.y + q.z * v.z);
 }
 
+// Where a ray from there meets the plane one unit ahead
+static float2 on_plane(float3 w, float3 from) {
+    return from.xy + w.xy * ((1.0 + from.z) / -w.z);
+}
 
 // Flat screen (mode 3): a rectangle across the forward axis, p.xy are its
 // half-sizes in tan units. p.z is the per-eye disparity that puts it at a
 // finite distance (like the UI panel), otherwise the parallax of 3D movies
-// would diverge. Returns the uv inside one eye's picture
-static float2 flat_uv(float3 w, int eye, float4 p, thread bool &valid) {
+// would diverge. from: where the head has moved to, in units of the screen's
+// distance. Returns the uv inside one eye's picture
+static float2 flat_uv(float3 w, int eye, float4 p, float3 from, thread bool &valid) {
     valid = false;
     if (w.z > -1e-3) {
         return float2(0.0);
     }
-    float sx = w.x / -w.z + (eye == 0 ? -p.z : p.z);
-    float sy = w.y / -w.z;
+    float2 at = on_plane(w, from);
+    float sx = at.x + (eye == 0 ? -p.z : p.z);
+    float sy = at.y;
     float2 uv = float2(sx / (2.0 * p.x) + 0.5, 0.5 - sy / (2.0 * p.y));
     valid = all(uv >= 0.0) && all(uv <= 1.0);
     return uv;
@@ -301,6 +310,7 @@ fragment float4 fs_main(VSOut in [[stage_in]],
     float rowTime = (in.uv.y - 0.5) * uni.p1.w;
 
     bool chromatic = uni.p2.x > 0.5;
+    float3 leant = to_screen(uni.p14.xyz, uni.p10) * uni.p15.x;
     int chFrom = chromatic ? 0 : 1;
     int chTo = chromatic ? 2 : 1;
 
@@ -332,11 +342,12 @@ fragment float4 fs_main(VSOut in [[stage_in]],
         float pixAng = pixTan * rsqrt(1.0 + tanx * tanx + tanyDown * tanyDown);
         if (mode == 3) {
             float3 ws = to_screen(w, uni.p10);
+            pixTan *= 1.0 + leant.z;
             float2 suv = float2(0.0);
             float cover = 0.0; // how much of this pixel is the screen: its edges are smooth
             float2 beside = float2(4.0); // tan units from the nearest edge
             if (uni.p7.x > 0.0) {
-                suv = flat_uv(ws, eye, uni.p7, valid);
+                suv = flat_uv(ws, eye, uni.p7, leant, valid);
                 if (ws.z < -1e-3) {
                     beside = max(fabs(suv - 0.5) - 0.5, 0.0) * 2.0 * uni.p7.xy;
                     float2 inside = (0.5 - fabs(suv - 0.5)) * 2.0 * uni.p7.xy / pixTan;
@@ -353,7 +364,11 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             }
             float3 around = float3(0.0);
             if (cover < 1.0 && (uni.p7.w > 0.0 || uni.p11.y > 0.0)) {
-                float3 photo = surroundings(env, w, uni.p11.x, pixAng, uni.p11.z > 0.5 ? eye : -1);
+                // The nearer something in the picture, the more it moves against the
+                // head. Nobody knows how near it is, but the floor is a good guess
+                float nearness = max(-w.y / max(uni.p15.y + uni.p14.y, 0.4), uni.p14.w);
+                float3 there = normalize(w + uni.p14.xyz * nearness);
+                float3 photo = surroundings(env, there, uni.p11.x, pixAng, uni.p11.z > 0.5 ? eye : -1);
                 around = photo * uni.p7.w;
                 if (hasVideo && uni.p11.y > 0.0) {
                     // The film lights the room: the blurred picture at the
@@ -526,8 +541,10 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             sDir = to_screen(sDir, uni.p10);
         }
         if (sDir.z < -1e-3) {
-            float sx = sDir.x / -sDir.z + (eye == 0 ? -0.0115 : 0.0115);
-            float sy = sDir.y / -sDir.z;
+            // 0.0115 is half the distance between the eyes over 2.74 m
+            float2 at = on_plane(sDir, mode == 3 ? to_screen(uni.p14.xyz, uni.p10) / 2.74 : float3(0.0));
+            float sx = at.x + (eye == 0 ? -0.0115 : 0.0115);
+            float sy = at.y;
             float2 suv = float2(sx / (2.0 * uni.p8.z) + 0.5, 0.5 - (sy - uni.p8.y) / (2.0 * uni.p8.w));
             if (all(suv >= 0.0) && all(suv <= 1.0)) {
                 float4 sc = sub.sample(smp, suv);
@@ -551,7 +568,8 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             }
         }
         if (cDir.z < -1e-3) {
-            float2 at = float2(cDir.x / -cDir.z + (eye == 0 ? -shift : shift), cDir.y / -cDir.z) - uni.p12.yz;
+            float2 at = on_plane(cDir, uni.p12.x < 1.5 && mode == 3 ? leant : float3(0.0));
+            at += float2(eye == 0 ? -shift : shift, 0.0) - uni.p12.yz;
             float halfH = uni.p12.w * float(clock.get_height()) / float(clock.get_width());
             float2 cuv = float2(at.x / (2.0 * uni.p12.w) + 0.5, 0.5 - at.y / (2.0 * halfH));
             if (all(cuv >= 0.0) && all(cuv <= 1.0)) {
@@ -577,8 +595,9 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             float disp = eye == 0 ? 0.021 : -0.021;
             float2 pc = uni.p3.xy;
             float2 ph = uni.p3.zw;
-            float pu = (pDir.x / -pDir.z - disp - pc.x) / (2.0 * ph.x) + 0.5;
-            float pv = (pDir.y / -pDir.z - pc.y) / (2.0 * ph.y) + 0.5;
+            float2 at = on_plane(pDir, uni.p16.xyz);
+            float pu = (at.x - disp - pc.x) / (2.0 * ph.x) + 0.5;
+            float pv = (at.y - pc.y) / (2.0 * ph.y) + 0.5;
             // Margin around the panel (values match UIOverlay.marginU/V):
             // the cursor may go past the edge, clicking there hides the panel;
             // the texture edge is transparent, so clamp_to_edge doesn't smear
@@ -843,6 +862,61 @@ final class HeadTracker {
     var extraLookaheadS: Float = 0.010
     var frameLookaheadS: Float = 0.010
 
+    // Where the eyes have moved to since the picture was centred: metres, in the
+    // axes of the view (x right, y up, z back). Zero while it is not known
+    private(set) var head = SIMD3<Float>.zero
+    // The screen and the room stay in place when one leans
+    var leaning = UserDefaults.standard.object(forKey: "leaning") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(leaning, forKey: "leaning")
+            position.recentre()
+        }
+    }
+    var leanLimit: Float = 0.5
+    var worn = true { didSet { if worn, !oldValue { position.recentre() } } }
+    // `--lean <right> <up> <back>` in centimetres (automated checks, no headset)
+    static var pretended = SIMD3<Float>.zero
+    // It has just been found out how the headset's position is to be read
+    var onPositionFound: (() -> Void)?
+    private var position = HeadPosition(axes: HeadAxes(saved: UserDefaults.standard.string(forKey: "headAxes")))
+    private var slamStamp: UInt32?
+    private var slamTime = 0.0, lastFollow = 0.0, lastSummary = 0.0
+
+    var positionSummary: String {
+        String(format: "%+.0f,%+.0f,%+.0fcm/%@", head.x * 100, head.y * 100, head.z * 100, position.axes.saved ?? "?")
+    }
+
+    // q: the head's orientation when the frame will be seen
+    private func followHead(_ q: simd_quatf) {
+        let now = CACurrentMediaTime()
+        defer { lastFollow = now }
+        var raw = [Float](repeating: 0, count: 4), place = [Float](repeating: 0, count: 3)
+        var stamp: UInt32 = 0
+        var age = 0.0
+        guard psvr2_get_slam(&raw, &place, &stamp, &age) == 1 else { return }
+        if stamp != slamStamp {
+            if let last = slamStamp { slamTime += Double(Int32(bitPattern: stamp &- last)) * 1e-6 }
+            slamStamp = stamp
+            let known = position.axes.saved
+            let turn = correction * simd_quatf(ix: -raw[2], iy: -raw[1], iz: raw[3], r: raw[0])
+            position.report(raw: SIMD3(place[0], place[1], place[2]), orientation: turn.normalized.vector,
+                            time: slamTime, worn: worn)
+            let found = position.axes.saved
+            if found != known {
+                UserDefaults.standard.set(found, forKey: "headAxes")
+                print("[head] axes of the position: \(known ?? "unknown") → \(found ?? "unknown"); \(position.axes.summary)")
+                if known == nil, leaning { onPositionFound?() }
+            } else if now - lastSummary > 30, worn {
+                lastSummary = now
+                print("[head] axes \(found ?? "unknown"); \(position.axes.summary)")
+            }
+        }
+        // A pose is 23 ms old when it arrives
+        let eyes = position.eyes(orientation: q.vector, ahead: age + 0.023 + Double(frameLookaheadS),
+                                 dt: now - lastFollow, limit: leanLimit)
+        head = leaning && worn ? recenter.act(eyes) : .zero
+    }
+
     // Orientation in x-right, y-up, -z-forward space (Monado axes)
     private func currentOrientation() -> simd_quatf? {
         // SLAM updates at ~60 Hz, render at the panel rate (90/120 Hz): the C core integrates the
@@ -895,6 +969,7 @@ final class HeadTracker {
         recenter = simd_quatf(angle: -yaw, axis: SIMD3<Float>(0, 1, 0))
         didAutoRecenter = true
         // Compensate head pitch with a manual scene pitch
+        position.recentre()
         gazePitch = asin(max(-1, min(1, f.y)))
         manualPitch = max(-1.4, min(1.4, -gazePitch))
         offsetTarget = simd_quatf(angle: manualPitch, axis: SIMD3<Float>(1, 0, 0))
@@ -932,6 +1007,7 @@ final class HeadTracker {
             // No pose (not started yet, or the stream went stale): keep the
             // last view instead of jumping to identity
             connected = false
+            if Self.pretended != .zero { head = Self.pretended }
             worldAngularVelocity = .zero
             return float4x4(viewQuat)
         }
@@ -943,7 +1019,9 @@ final class HeadTracker {
             let yaw = atan2(-f.x, -f.z)
             recenter = simd_quatf(angle: -yaw, axis: SIMD3<Float>(0, 1, 0))
             didAutoRecenter = true
+            position.recentre()
         }
+        followHead(q)
 
         smoothManual()
         let view = tilted ? offsetCurrent * recenter * q : recenter * q
@@ -983,6 +1061,9 @@ struct Uniforms {
     var p11: SIMD4<Float> // surroundings: forward, light from the screen, two eyes, brightness behind 180°
     var p12: SIMD4<Float> // clock: where, center, half width
     var p13: SIMD4<Float> // zoom: where the eye stands in the video's sphere
+    var p14: SIMD4<Float> // where the head has moved to (metres), nearness of what stands around
+    var p15: SIMD4<Float> // nearness of the flat screen, depth of the floor
+    var p16: SIMD4<Float> // where the head has moved to, from the panel
 }
 
 // MARK: - Video
@@ -1407,6 +1488,7 @@ final class FramePacer {
     private let lock = NSLock()
     private var pending = false
     private var outputHostTime: UInt64 = 0
+    private var firedAt = 0.0
     private static let timebase: Double = {
         var info = mach_timebase_info_data_t()
         mach_timebase_info(&info)
@@ -1420,16 +1502,18 @@ final class FramePacer {
         self.outputHostTime = outputHostTime
         if pending { return false }
         pending = true
+        firedAt = CACurrentMediaTime()
         return true
     }
 
     // Main thread, right before drawing: the time (CACurrentMediaTime scale)
-    // at which the display link expects the frame on screen
-    func takeOutputTime() -> Double {
+    // at which the display link expects the frame on screen, and how long the
+    // main thread kept it waiting
+    func takeOutputTime() -> (time: Double, waited: Double) {
         lock.lock()
         defer { lock.unlock() }
         pending = false
-        return Double(outputHostTime) * Self.timebase
+        return (Double(outputHostTime) * Self.timebase, CACurrentMediaTime() - firedAt)
     }
 }
 
@@ -1725,6 +1809,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     // Panel anchor in world space: gaze direction (yaw+pitch, no roll)
     // at the moment it was shown
     private var panelAnchor = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+    private var panelHead = SIMD3<Float>.zero // where the head was then
     // Panel scanout: 2040/2200 of the frame's rows per refresh period (from
     // the Monado driver). The headset runs at 120 or 90 Hz — the duration
     // follows the active display mode (see setPanelRate)
@@ -1737,6 +1822,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         scanoutDuration = (1.0 / panelHz) * (2040.0 / 2200.0)
         // Default lookahead ≈ 1.2 frames: 10 ms at 120 Hz, 13.3 ms at 90 Hz
         tracker.extraLookaheadS = 1.2 / panelHz
+        frames.period = 1 / Double(panelHz)
         print(String(format: "[display] panel mode %.0f Hz: scanout %.1f ms, lookahead %.1f ms",
             hz, scanoutDuration * 1000, tracker.extraLookaheadS * 1000))
     }
@@ -1760,31 +1846,21 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var statMissed = 0
     // When the display link expects the frame being drawn to hit the screen
     var displayOutputTime = 0.0
-    // Measured: how many refresh periods after that time frames really appear.
-    // 1 is the normal state (a finished frame waits in the layer's queue);
-    // 0 happens while the GPU finishes early enough. 2 means an extra frame
-    // sits in the queue: left alone, that is where the pipeline ends up after
-    // any display-side stall and stays (all drawables in flight, +1 period of
-    // latency for the rest of the session). Dropping one frame drains it.
-    // Measured over 94 s idle: untouched — 2 deep ~85 % of the time; with the
-    // drain below — 1 deep 98 % of the time at the cost of 2 dropped frames.
-    // (Tried and rejected: maximumDrawableCount = 2 — fps falls to ~100;
-    // refusing a second frame within one refresh interval — no gain.)
-    private var presentDelayHistory: [Int] = []
-    private(set) var presentDelayPeriods = 1
-    private var deepQueueFrames = 0
-    private var lastQueueDrain = 0.0
+    // How many refreshes after that time frames really appear, and what keeps it
+    // at one: see pacing.swift. (Tried and rejected: maximumDrawableCount = 2 —
+    // fps falls to ~100; refusing a second frame within one refresh — no gain.
+    // Leaving out a frame at most every 10 s, as it was at first, is not enough
+    // on a Mac mini: 32 ms from pose to display instead of 20, for 40 minutes)
+    private lazy var frames = FrameQueue(period: 1 / Double(panelHz))
     private var lastPoseTime = 0.0
     private var lastPresentedTime = 0.0
 
-    private func notePresentDelay(_ seconds: Double) {
-        let periods = max(0, min(4, Int((seconds * Double(panelHz)).rounded())))
-        presentDelayHistory.append(periods)
-        if presentDelayHistory.count > 15 {
-            presentDelayHistory.removeFirst()
-        }
-        presentDelayPeriods = presentDelayHistory.sorted()[presentDelayHistory.count / 2]
-        deepQueueFrames = periods >= 2 ? deepQueueFrames + 1 : 0
+    private var statWait = 0.0, statWaitMax = 0.0, statHeld = 0.0
+    private var statLeftOut = 0, statWrong = 0
+
+    func noteWait(_ seconds: Double) {
+        statWait += seconds
+        statWaitMax = max(statWaitMax, seconds)
     }
 
     var lookaheadDescription: String {
@@ -1801,13 +1877,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard tracker.displayTimedLookahead, displayOutputTime > 0 else {
             return tracker.extraLookaheadS
         }
-        let period = 1.0 / Double(panelHz)
-        var present = displayOutputTime + Double(presentDelayPeriods) * period
-        // Drawing late (stalled main thread): that vsync is already lost
-        while present - now < 0.003 {
-            present += period
-        }
-        let lookahead = present - now + Double(scanoutDuration) / 2 + Double(tracker.lookaheadBiasS)
+        let lookahead = frames.expected(named: displayOutputTime, now: now) - now + Double(scanoutDuration) / 2 + Double(tracker.lookaheadBiasS)
         return Float(max(0, min(0.08, lookahead)))
     }
 
@@ -1871,6 +1941,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var lastClickTime = 0.0
     // Auto-pause via the proximity sensor (headset on/off), debounced
     private var wornState = true
+    var isWorn: Bool { proximityEnabled && wornState }
     private var lastProxRaw = true
     private var proxRawSince = CACurrentMediaTime()
     private var autoPaused = false
@@ -2090,6 +2161,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let pitch = asin(max(-1, min(1, f.y)))
         panelAnchor = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
             * simd_quatf(angle: pitch, axis: SIMD3<Float>(1, 0, 0))
+        panelHead = tracker.head
     }
 
     private func updateProximity() {
@@ -2120,6 +2192,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // A state is accepted after 0.4 s of stability
         guard raw != wornState, now - proxRawSince > 0.4 else { return }
         wornState = raw
+        tracker.worn = raw
         // The player needs the mouse only while the headset is worn: take it
         // off and the cursor is free — no alt-tabbing just for the mouse
         overlay?.setWorn(wornState)
@@ -2141,10 +2214,8 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         let drawStart = CACurrentMediaTime()
-        if deepQueueFrames >= Int(panelHz), drawStart - lastQueueDrain > 10 {
-            lastQueueDrain = drawStart
-            deepQueueFrames = 0
-            print("[display] present queue is \(presentDelayPeriods) frames deep — dropping one frame to drain it")
+        if frames.shouldSkip(at: drawStart) {
+            statLeftOut += 1
             return
         }
         if statLastDraw > 0 {
@@ -2198,9 +2269,11 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // currentDrawable blocks while all drawables are in flight — the pose
         // is sampled only after it
+        let asked = CACurrentMediaTime()
         guard let drawable = view.currentDrawable,
               let rpd = view.currentRenderPassDescriptor,
               let cmd = queue.makeCommandBuffer() else { return }
+        statHeld += CACurrentMediaTime() - asked
         // The browser's picture has room for its own smaller copies
         let webTexture = video == nil ? web?.texture : nil
         // With nothing open the flat mode shows just the surroundings
@@ -2222,6 +2295,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let poseTime = CACurrentMediaTime()
         lastPoseTime = poseTime
         tracker.frameLookaheadS = poseLookahead(now: poseTime)
+        tracker.leanLimit = min(0.6, 0.45 * (shownDistance ?? screenDistance))
         statLookaheadSum += Double(tracker.frameLookaheadS)
         let rot = tracker.viewRotation(tilted: !flat)
         // Anchor the panel after recenter is applied (viewQuat is already fresh)
@@ -2303,7 +2377,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             p10: SIMD4(cosf(shownYaw), sinf(shownYaw), cosf(shownPitch ?? 0), sinf(shownPitch ?? 0)),
             p11: SIMD4(room.forward, open ? room.shine : 0, room.place.isOurs ? 1 : 0, flat ? 0 : room.lightBehindVideo),
             p12: clockParams(flat: flat ? screen : .zero),
-            p13: SIMD4(flat || !open ? .zero : shownEye, 0))
+            p13: SIMD4(flat || !open ? .zero : shownEye, 0),
+            // A 180°/360° video has no distances to move against
+            p14: SIMD4(flat ? tracker.head : .zero, room.place.reach > 0 ? 1 / room.place.reach : 0),
+            p15: SIMD4(1 / (shownDistance ?? screenDistance), room.place.floor, 0, 0),
+            p16: SIMD4(overlay?.active == true ? panelAnchor.inverse.act(tracker.head - panelHead) / 1.5 : .zero, 0))
 
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentBytes(&uni, length: MemoryLayout<Uniforms>.stride, index: 0)
@@ -2321,6 +2399,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         // Ground truth for the pose lookahead: when the frame really hit the
         // screen, relative to the pose sample and to the display link's estimate
         let expectedOutput = displayOutputTime
+        let expectedTime = frames.expected(named: expectedOutput, now: poseTime)
+        let frame = expectedOutput > 0 ? frames.drew(named: expectedOutput, now: poseTime) : -1
         drawable.addPresentedHandler { [weak self] d in
             let presented = d.presentedTime
             guard presented > 0 else { return } // dropped
@@ -2339,7 +2419,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
                 self.lastPresentedTime = presented
                 if expectedOutput > 0 {
-                    self.notePresentDelay(presented - expectedOutput)
+                    if abs(presented - expectedTime) * Double(self.panelHz) > 0.5 { self.statWrong += 1 }
+                    self.frames.seen(frame, at: presented, now: CACurrentMediaTime())
                 }
             }
         }
@@ -2367,14 +2448,27 @@ final class Renderer: NSObject, MTKViewDelegate {
             // between frames; lat: pose sample -> scanout start avg (min..max);
             // out: presented time minus the display link's output time;
             // look: pose lookahead used (to mid-scanout, so ≈ lat + scanout/2);
-            // miss: vsyncs without a new frame (visible judder)
+            // miss: vsyncs without a new frame (visible judder); held: waiting
+            // for the display to hand out a picture to draw into; main: how long
+            // the main thread kept a frame waiting avg/max; stall: how often that
+            // cost a frame; left: frames left out to shorten the queue; wrong:
+            // frames seen at another moment than the one they were drawn for;
+            // head: where it has moved to, and the axes it was read with
             print(String(format: "[stat] fps=%.1f gpu=%.2fms cpu=%.2f/%.1fms gap=%.1fms "
-                + "lat=%.1f(%.1f..%.1f)ms out=%+.1fms look=%.1fms miss=%d mem=%.0fMB",
+                + "lat=%.1f(%.1f..%.1f)ms out=%+.1fms look=%.1fms miss=%d mem=%.0fMB "
+                + "held=%.1fms main=%.1f/%.1fms stall=%d left=%d wrong=%d head=%@",
                 fps, statGpuTime / n * 1000, statCpuTime / n * 1000, statCpuMax * 1000,
                 statGapMax * 1000, statLatSum / lat * 1000,
                 (statLatCount > 0 ? statLatMin : 0) * 1000, statLatMax * 1000,
                 statOutErrSum / lat * 1000, statLookaheadSum / n * 1000,
-                statMissed, Self.memoryFootprintMB()))
+                statMissed, Self.memoryFootprintMB(),
+                statHeld / n * 1000, statWait / n * 1000, statWaitMax * 1000,
+                frames.takeStallCount(), statLeftOut, statWrong, tracker.positionSummary))
+            statHeld = 0
+            statWait = 0
+            statWaitMax = 0
+            statLeftOut = 0
+            statWrong = 0
             statLookaheadSum = 0
             statMissed = 0
             statFrames = 0
@@ -2846,6 +2940,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onTop ? self?.hideAccessHelper() : self?.showAccessHelper()
         }
         renderer.overlay = overlay
+        renderer.tracker.onPositionFound = { [weak overlay] in
+            overlay?.showOSD("The screen now stays in place when you lean", duration: 4)
+        }
         renderer.onFixHEV1 = { [weak self] in self?.fixHEV1() }
 
         if vrScreen == nil {
@@ -2971,7 +3068,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard first else { return kCVReturnSuccess }
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.renderer.displayOutputTime = pacer.takeOutputTime()
+                    let (time, waited) = pacer.takeOutputTime()
+                    self.renderer.displayOutputTime = time
+                    self.renderer.noteWait(waited)
                     self.playerView?.draw()
                 }
                 return kCVReturnSuccess
@@ -3209,7 +3308,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // Current values of all settings — pushed to the remote once a second
     private func updateControlStatus() {
-        guard let r = renderer, !controlValues.isEmpty else { return }
+        HeadsetAudio.noteChanges()
+        // Nobody sees it with the headset on, and every change there costs the
+        // headset's own picture time
+        guard let r = renderer, !controlValues.isEmpty, !r.isWorn else { return }
         func set(_ id: String, _ text: String) {
             controlValues[id]?.stringValue = text
         }
@@ -3231,7 +3333,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             set("pos", "—")
         }
         set("vol", r.playing == nil && r.web == nil ? "—" : "\(Int((r.volume * 100).rounded()))%")
-        HeadsetAudio.noteChanges()
         set("rate", String(format: "%g×", r.playbackRate))
         set("hev1", hev1Candidate != nil ? "press H to retag the file" : "—")
 
@@ -3783,6 +3884,10 @@ delegate.webScript = argument(after: "--web-do")
 delegate.startPlace = argument(after: "--place")
 if let percent = argument(after: "--zoom"), let zoom = Float(percent) {
     delegate.checkZoom = (zoom, argument(after: percent).flatMap(Int.init) ?? 0)
+}
+if let i = CommandLine.arguments.firstIndex(of: "--lean") {
+    let cm = CommandLine.arguments.dropFirst(i + 1).prefix(3).compactMap(Float.init)
+    if cm.count == 3 { HeadTracker.pretended = SIMD3(cm[0], cm[1], cm[2]) / 100 }
 }
 if let page = argument(after: "--panel"), let file = argument(after: page) {
     delegate.checkPanel = (page, URL(fileURLWithPath: file))
