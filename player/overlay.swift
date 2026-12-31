@@ -51,11 +51,11 @@ final class UIOverlay {
         case toggleFlip, fovDown, fovUp
         case cycleSpeed
         case slider(Slider)
-        case showScreen, showPlace, settingsDone, screenReset, toggleLeaning
+        case showScreen, showPlace, settingsDone, screenReset, toggleLeaning, aiTest
         case choosePlace(Place), setClock(ClockPlace)
     }
 
-    private enum Slider { case volume, size, distance, height, side, zoom, depth, brightness, light }
+    private enum Slider { case volume, size, distance, height, side, zoom, depth, sharpness, brightness, light }
 
     private struct Button {
         let rect: CGRect // CG texture coordinates (origin bottom-left)
@@ -88,6 +88,8 @@ final class UIOverlay {
     var onOpenFile: ((URL) -> Void)?
     var onOpenSiteVideo: ((URL, SiteVideo) -> Void)? // site, video
     var onOpenWeb: (() -> Void)?
+    var onAITest: (() -> Void)?
+    var aiTestLabel = "AI test"
     // true — window on top of everything (normal mode), false — lower it
     // so the system access dialog doesn't end up under our window
     var onWindowLevelRequest: ((Bool) -> Void)?
@@ -314,8 +316,9 @@ final class UIOverlay {
         redrawSoon()
     }
 
-    private func rowOfSettings(_ i: Int) -> CGRect {
-        CGRect(x: 24, y: Double(Self.texH) - 80 - Double(i) * 68 - 58, width: Double(Self.texW) - 48, height: 58)
+    private func rowOfSettings(_ i: Int, of count: Int) -> CGRect {
+        let pitch = min(68, 346 / Double(count))
+        return CGRect(x: 24, y: Double(Self.texH) - 80 - Double(i + 1) * pitch + 10, width: Double(Self.texW) - 48, height: pitch - 10)
     }
 
     // A film has a screen; a 180°/360° video is all around
@@ -326,13 +329,18 @@ final class UIOverlay {
         let sliders: [(String, Slider)] = flat
             ? [("Size", .size), ("Distance", .distance), ("Up / down", .height), ("Left / right", .side)]
             : [("Zoom", .zoom)] + (renderer?.config.stereo == .mono ? [] : [("3D distance", .depth)])
-        buttons = (sliders + [("Brightness", .brightness)]).enumerated().map { i, row in
-            Button(rect: rowOfSettings(i), label: { row.0 }, action: .slider(row.1))
+        // A page itself is not sharpened, only its videos
+        let picture: [(String, Slider)] = (renderer?.web?.hasPointer == true ? [] : [("Sharpness", .sharpness)]) + [("Brightness", .brightness)]
+        let rows = sliders + picture
+        buttons = rows.enumerated().map { i, row in
+            Button(rect: rowOfSettings(i, of: rows.count), label: { row.0 }, action: .slider(row.1))
         }
         var row: [(() -> String, ButtonAction)] = [({ "Reset" }, .screenReset), ({ "Place…" }, .showPlace), ({ "Done" }, .settingsDone)]
         if flat {
             // Does the screen stay in place when you lean?
             row.insert(({ [weak self] in self?.renderer?.tracker.leaning ?? true ? "Leaning: on" : "Leaning: off" }, .toggleLeaning), at: 1)
+        } else if let video = renderer?.video, video.source.isLocal, !video.isAITest {
+            row.insert(({ [weak self] in self?.aiTestLabel ?? "" }, .aiTest), at: 1)
         }
         let w = (976.0 - 17 * Double(row.count - 1)) / Double(row.count)
         for (i, button) in row.enumerated() {
@@ -397,6 +405,7 @@ final class UIOverlay {
         case .depth:
             let steps = SphereView.steps(r.config.depth), range = SphereView.depthSteps
             return (part(Float(steps), Float(range.lowerBound), Float(range.upperBound)), steps == 0 ? "0" : String(format: "%+d", steps))
+        case .sharpness: return (Double(r.sharpness), "\(Int((r.sharpness * 100).rounded()))%")
         case .brightness: return (part(HeadsetBrightness.value, 0.1, 1), "\(Int((HeadsetBrightness.value * 100).rounded()))%")
         case .light: return (part(r.room.brightness, 0, 2), "\(Int((r.room.brightness * 100).rounded()))%")
         }
@@ -425,6 +434,7 @@ final class UIOverlay {
         case .depth:
             let range = SphereView.depthSteps
             r.config.depth = SphereView.depth(steps: range.lowerBound + Int((part * Float(range.count - 1)).rounded()))
+        case .sharpness: r.sharpness = (part * 20).rounded() / 20
         case .brightness:
             let value = 0.1 + part * 0.9
             if abs(value - HeadsetBrightness.value) >= 0.05 { _ = HeadsetBrightness.change(by: value - HeadsetBrightness.value) }
@@ -1170,6 +1180,9 @@ final class UIOverlay {
             closeSettings()
         case .screenReset:
             renderer?.resetScreen()
+            redrawSoon()
+        case .aiTest:
+            onAITest?()
             redrawSoon()
         case .toggleLeaning:
             renderer?.tracker.leaning.toggle()

@@ -59,7 +59,8 @@ struct Uniforms {
     float4 p12;      // clock: x 0 off, 1 in the scene, 2 fixed to the view; yz center, w half width (tan units)
     float4 p13;      // zoom of a 180°/360° video: where the eye stands (xyz) in the sphere it is on, radius 1
     float4 p14;      // where the head has moved to (xyz, metres), w: 1 / how far away what stands around is
-    float4 p15;      // x: 1 / the flat screen's distance (metres), y: the floor of the place below the eyes (metres)
+    float4 p15;      // x: 1 / the flat screen's distance (metres), y: the floor of the place below the eyes (metres),
+                     // z: how much the video is sharpened (0…1)
     float4 p16;      // where the head has moved to, as seen from the panel (xyz, in units of its distance)
 };
 
@@ -233,22 +234,56 @@ static float3 surroundings(texture2d<float> env, float3 w, float forward, float 
     return mix(cub, lin, t);
 }
 
+// Sharpening that adapts to what is there: c is the brightness here, n that of
+// its four neighbours. It never goes beyond black or white next to an edge, and
+// leaves alone what is almost even: that is noise and blocks, not detail
+static float crisper(float c, float4 n, float amount) {
+    float low = min(min(n.x, n.y), min(n.z, n.w)), high = max(max(n.x, n.y), max(n.z, n.w));
+    float room = min(min(low, c) / (4.0 * high + 1e-4), (1.0 - max(high, c)) / (4.0 - 4.0 * low + 1e-4));
+    float range = max(high, c) - min(low, c);
+    float sum = n.x + n.y + n.z + n.w;
+    // A single odd pixel is noise too
+    float lone = saturate(fabs(0.25 * sum - c) / max(range, 1e-4));
+    float k = clamp(room, 0.0, 0.1875) * amount * saturate((range - 0.008) * 30.0) * (1.0 - 0.5 * lone);
+    return saturate((c - k * sum) / (1.0 - 4.0 * k));
+}
+
 // lod is the mip level of the luma plane; the 4:2:0 chroma plane is half
 // the size, so the same footprint is one level lower there. Where the frame
 // is magnified or ~1:1 (lod ~ 0) the luma is reconstructed with Catmull-Rom
-// instead of bilinear (cubic: p6.w); chroma stays bilinear, it is half-res anyway
+// instead of bilinear (cubic: p6.w); chroma stays bilinear, it is half-res anyway.
+// sharp: how much sharper (p15.z), measured against neighbours `reach` texels away
 static float3 sample_video(texture2d<float> texY, texture2d<float> texCbCr, sampler s,
-                           float2 uv, float lod, float4 p4, bool cubic) {
+                           float2 uv, float lod, float4 p4, bool cubic, float sharp, float reach) {
     float t = saturate(lod * 2.0); // 0: pure cubic .. 1: pure (tri)linear
     bool useCubic = cubic && t < 1.0;
     if (p4.w > 0.5) {
         float3 lin = t > 0.0 || !useCubic ? texY.sample(s, uv, level(lod)).rgb : float3(0.0);
         float3 cub = useCubic ? saturate(sample_catmull_rom(texY, s, uv).rgb) : float3(0.0);
-        return !useCubic ? lin : (t > 0.0 ? mix(cub, lin, t) : cub);
+        float3 all = !useCubic ? lin : (t > 0.0 ? mix(cub, lin, t) : cub);
+        if (sharp > 0.0) {
+            float2 d = reach / float2(texY.get_width(), texY.get_height());
+            float3 weigh = float3(0.2126, 0.7152, 0.0722);
+            float4 n = float4(dot(texY.sample(s, uv + float2(d.x, 0.0), level(lod)).rgb, weigh),
+                              dot(texY.sample(s, uv - float2(d.x, 0.0), level(lod)).rgb, weigh),
+                              dot(texY.sample(s, uv + float2(0.0, d.y), level(lod)).rgb, weigh),
+                              dot(texY.sample(s, uv - float2(0.0, d.y), level(lod)).rgb, weigh));
+            float y = dot(all, weigh);
+            all = saturate(all + (crisper(y, n, sharp) - y));
+        }
+        return all;
     }
     float yl = t > 0.0 || !useCubic ? texY.sample(s, uv, level(lod)).r : 0.0;
     float yc = useCubic ? sample_catmull_rom(texY, s, uv).r : 0.0;
     float yv = !useCubic ? yl : (t > 0.0 ? mix(yc, yl, t) : yc);
+    if (sharp > 0.0) {
+        float2 d = reach / float2(texY.get_width(), texY.get_height());
+        float4 n = float4(texY.sample(s, uv + float2(d.x, 0.0), level(lod)).r,
+                          texY.sample(s, uv - float2(d.x, 0.0), level(lod)).r,
+                          texY.sample(s, uv + float2(0.0, d.y), level(lod)).r,
+                          texY.sample(s, uv - float2(0.0, d.y), level(lod)).r);
+        yv = crisper(saturate(yv), n, sharp);
+    }
     float2 cc = texCbCr.sample(s, uv, level(max(lod - 1.0, 0.0))).rg;
     return yuv_to_rgb(saturate(yv), cc, p4.y > 0.5, p4.z > 0.5);
 }
@@ -379,7 +414,7 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                     }
                     float blur = log2(max(max(eyeTex.x, eyeTex.y) / 14.0, 1.0));
                     float3 shine = sample_video(videoY, videoCbCr, smpMip, layout_uv(near, stereo, eye), blur,
-                                                uni.p4, false);
+                                                uni.p4, false, 0.0, 1.0);
                     float far = length(beside);
                     // In our own places only what is near and low catches it: no
                     // screen lights up a planet or a mountain
@@ -391,7 +426,7 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                 float2 texels = pixTan / (2.0 * uni.p7.xy) * eyeTex;
                 float lod = max(log2(max(texels.x, texels.y)), 0.0);
                 sampled = sample_video(videoY, videoCbCr, smpMip, layout_uv(saturate(suv), stereo, eye), lod, uni.p4,
-                                       uni.p6.w > 0.5);
+                                       uni.p6.w > 0.5, uni.p15.z, max(min(texels.x, texels.y), 0.85));
                 if (uni.p9.x > 0.5) {
                     // Mouse cursor on a web page: white dot with a dark outline
                     float d = length((suv - uni.p9.yz) * 2.0 * uni.p7.xy) / uni.p7.x;
@@ -453,7 +488,8 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             // (p6.z, see Renderer.sphereNeedsMip): the level follows the
             // angular size of one output pixel
             float lod = 0.0;
-            if (hasVideo && uni.p6.z > 0.5) {
+            float reachT = 1.0;
+            if (hasVideo && (uni.p6.z > 0.5 || uni.p15.z > 0.0)) {
                 float ang = pixAng;
                 float2 eyeTex = frameSize;
                 if (stereo == 1) {
@@ -476,11 +512,12 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                     float lonScale = mode == 1 ? (1.0 / PI) : (0.5 / PI);
                     texels = float2(ang / cosLat * eyeTex.x * lonScale, ang * eyeTex.y / PI);
                 }
-                lod = max(log2(max(texels.x, texels.y)) - 0.25, 0.0);
+                lod = uni.p6.z > 0.5 ? max(log2(max(texels.x, texels.y)) - 0.25, 0.0) : 0.0;
+                reachT = max(min(texels.x, texels.y), 0.85);
             }
             sampled = hasVideo
                 ? sample_video(videoY, videoCbCr, uni.p6.z > 0.5 ? smpMip : smp, uv, lod, uni.p4,
-                               uni.p6.w > 0.5)
+                               uni.p6.w > 0.5, uni.p15.z, reachT)
                 : float3(0.16); // background when no file is open
             sampled = mix(behind, sampled, rim);
         }
@@ -1062,7 +1099,7 @@ struct Uniforms {
     var p12: SIMD4<Float> // clock: where, center, half width
     var p13: SIMD4<Float> // zoom: where the eye stands in the video's sphere
     var p14: SIMD4<Float> // where the head has moved to (metres), nearness of what stands around
-    var p15: SIMD4<Float> // nearness of the flat screen, depth of the floor
+    var p15: SIMD4<Float> // nearness of the flat screen, depth of the floor, sharpening
     var p16: SIMD4<Float> // where the head has moved to, from the panel
 }
 
@@ -1168,6 +1205,19 @@ final class VideoSource {
     // Serves the asset's bytes when they need correcting (hev1)
     private var loader: RetagLoader?
 
+    // The first half of an AI test is the video as it was, the second is drawn
+    // by the network
+    var isAITest: Bool { source.isLocal && AITest.isTest(source.url) }
+    private var saidAI: Bool?
+    // The name of the half that has just begun
+    func newHalf() -> String? {
+        guard isAITest, player.rate != 0, let length else { return nil }
+        let ai = position >= length / 2
+        guard ai != saidAI else { return nil }
+        saidAI = ai
+        return ai ? "AI" : "Original"
+    }
+
     init(source: MediaSource, device: MTLDevice, asset: AVURLAsset? = nil, loader: RetagLoader? = nil) {
         self.loader = loader
         self.source = source
@@ -1181,8 +1231,8 @@ final class VideoSource {
         player.actionAtItemEnd = .pause
         CVMetalTextureCacheCreate(nil, nil, device, nil, &textureCache)
 
-        // At end of file — stop and rewind to the start (no looping);
-        // "Play" will start from the beginning
+        // At end of file — stop and rewind to the start (no looping, except for
+        // an AI test); "Play" will start from the beginning
         describeTracks(item.asset)
         statusObservation = item.observe(\.status) { [weak self] item, _ in
             guard item.status == .failed else { return }
@@ -1197,6 +1247,10 @@ final class VideoSource {
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
         ) { [weak self] _ in
             self?.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            if let self, self.isAITest {
+                self.player.play()
+                return
+            }
             print("[player] end of file")
             if let self {
                 ResumeStore.set(nil, for: self.source.persistenceKey) // watched to the end — restart
@@ -1568,6 +1622,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         didSet {
             screenWidthDeg = max(20, min(140, screenWidthDeg))
             UserDefaults.standard.set(screenWidthDeg, forKey: "screenWidth")
+        }
+    }
+
+    // Videos are sharpened as they are shown (0…1), files and web videos alike
+    var sharpness = UserDefaults.standard.object(forKey: "sharpness") as? Float ?? 0.5 {
+        didSet {
+            sharpness = max(0, min(1, sharpness))
+            UserDefaults.standard.set(sharpness, forKey: "sharpness")
         }
     }
 
@@ -2297,6 +2359,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         tracker.frameLookaheadS = poseLookahead(now: poseTime)
         tracker.leanLimit = min(0.6, 0.45 * (shownDistance ?? screenDistance))
         statLookaheadSum += Double(tracker.frameLookaheadS)
+        if let name = video?.newHalf() { overlay?.showOSD(name, duration: 1.5) }
         let rot = tracker.viewRotation(tilted: !flat)
         // Anchor the panel after recenter is applied (viewQuat is already fresh)
         if reanchorPanel {
@@ -2380,7 +2443,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             p13: SIMD4(flat || !open ? .zero : shownEye, 0),
             // A 180°/360° video has no distances to move against
             p14: SIMD4(flat ? tracker.head : .zero, room.place.reach > 0 ? 1 / room.place.reach : 0),
-            p15: SIMD4(1 / (shownDistance ?? screenDistance), room.place.floor, 0, 0),
+            p15: SIMD4(1 / (shownDistance ?? screenDistance), room.place.floor, page ? 0 : sharpness, 0),
             p16: SIMD4(overlay?.active == true ? panelAnchor.inverse.act(tracker.head - panelHead) / 1.5 : .zero, 0))
 
         enc.setRenderPipelineState(pipeline)
@@ -2821,6 +2884,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusTimer: Timer?
     // MKV being remuxed before playback (one at a time)
     var remuxer: Remuxer?
+    var aiTest: AITest?
+    var checkAITest: Double? // `--ai-test <seconds>` (automated checks)
     // File waiting for the user's OK to be retagged hev1 → hvc1 (H key)
     private var hev1Candidate: URL?
     var sweeper: WindowSweeper?
@@ -2919,6 +2984,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onOpenSiteVideo = { [weak self] site, video in
             self?.open(video, from: site)
         }
+        overlay.onAITest = { [weak self] in self?.toggleAITest() }
         overlay.onOpenWeb = { [weak self] in self?.openWeb(nil) }
         renderer.room.onMessage = { [weak renderer] text, seconds in renderer?.overlay?.showOSD(text, duration: seconds) }
         renderer.room.onChange = { [weak renderer] in renderer?.overlay?.roomChanged() }
@@ -2931,6 +2997,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if let id = startPlace { renderer.room.choose(Place.named(id)) }
+        if let checkAITest {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.toggleAITest(seconds: checkAITest) }
+        }
         if let checkPanel {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak renderer] in
                 renderer?.overlay?.showForCheck(checkPanel.page, to: checkPanel.file)
@@ -3792,6 +3861,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // The AI test of the open file, from where it is now: see upscale.swift.
+    // The same button stops it
+    func toggleAITest(seconds: Double = AITest.usualSeconds) {
+        if let aiTest {
+            aiTest.stop()
+            return
+        }
+        guard let renderer, let overlay = renderer.overlay, let video = renderer.video, video.source.isLocal, !video.isAITest else { return }
+        let source = video.source.url, config = renderer.config
+        video.pause()
+        let test = AITest(source: source, from: video.position, seconds: seconds, stereo: config.stereo)
+        aiTest = test
+        func show(_ text: String?) {
+            overlay.aiTestLabel = text.map { "Stop \($0)" } ?? "AI test"
+            overlay.redrawSoon()
+            NSApp.dockTile.badgeLabel = text
+        }
+        show("0%")
+        overlay.showOSD("Making the AI test… You can take the headset off", duration: 6)
+        var told = false
+        test.onProgress = { [weak overlay] done, left in
+            show("\(Int(done * 100))%")
+            if let left, !told {
+                told = true
+                print("[ai] about \(Int(left)) s left")
+                overlay?.showOSD("AI test: ready in about \(left < 90 ? "\(Int(left)) seconds" : "\(Int((left / 60).rounded())) minutes")", duration: 6)
+            }
+        }
+        test.onFinish = { [weak self] result in
+            guard let self, let renderer = self.renderer else { return }
+            self.aiTest = nil
+            show(nil)
+            switch result {
+            case .success(let file):
+                // It looks like the video it was made of
+                FormatStore.set(config, for: file.path)
+                // Don't tear anyone out of another film
+                if renderer.web == nil, renderer.video == nil || (renderer.video?.source.url == source && renderer.video?.isPaused == true) {
+                    self.loadVideo(file)
+                } else {
+                    renderer.overlay?.showOSD("The AI test is ready, next to the video", duration: 6)
+                }
+            case .failure(let why):
+                print("[ai] \(why)")
+                renderer.overlay?.showOSD(why.message, duration: 6)
+            }
+        }
+        test.begin()
+    }
+
     // MKV: remux into an MP4 next to it, then play that. Meanwhile the file
     // list stays up (at the MKV's folder) with a progress toast; picking
     // another file cancels
@@ -3834,6 +3953,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         remuxer?.cancel(wait: true)
+        aiTest?.stop(wait: true)
         renderer?.web?.close()
         renderer?.video?.savePosition()
         renderer?.overlay?.hide()
@@ -3889,6 +4009,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--lean") {
     let cm = CommandLine.arguments.dropFirst(i + 1).prefix(3).compactMap(Float.init)
     if cm.count == 3 { HeadTracker.pretended = SIMD3(cm[0], cm[1], cm[2]) / 100 }
 }
+delegate.checkAITest = argument(after: "--ai-test").flatMap(Double.init)
 if let page = argument(after: "--panel"), let file = argument(after: page) {
     delegate.checkPanel = (page, URL(fileURLWithPath: file))
 }

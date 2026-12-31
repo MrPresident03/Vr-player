@@ -44,6 +44,11 @@ While you wear the headset the mouse belongs to it. Take the headset off and it 
 - Keep the screen small enough to see all four of its edges, 55–70°. A picture that fills the whole view feels like moving whenever the camera moves.
 - The screen and the room stay in place when you lean. The player first learns how your headset reports its position: look around a few times until it says so. **Leaning** under **Screen…** turns it off. 180°/360° videos can't do this.
 
+### Sharper videos
+
+- **Sharpness** under **Screen…** or **Zoom…** makes every video crisper as it plays, web videos too. 50% is the start; 0% leaves the picture alone.
+- **AI test** under **Zoom…** (180°/360° files on your Mac) shows what AI upscaling would do for a video: it makes a file of four seconds as they are and the same four seconds drawn by a neural network, which plays round and round. Nothing leaves your Mac. The file is next to the video and can be deleted.
+
 ### When a VR video is too close
 
 Some 180° videos are filmed so close that your eyes have to cross. Look at what is too close, then:
