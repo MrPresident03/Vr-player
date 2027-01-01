@@ -118,9 +118,6 @@ run zoom-panel 8 "$PWD/work/Zoom clip_180_SBS.mp4" --panel screen "$PWD/out/show
 defaults write "$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")" lastBrowser files
 run slow-list 7 --slow-list 30 --monitor-window
 run slow-done 14 --slow-list 5 --monitor-window
-# The AI test of a small 180° video: a few frames, then the finished file by itself
-ffmpeg -v error -y -t 5 -i work/clip.mp4 -vf scale=640:320 -c:v libx264 -crf 24 -an "work/Small_180_SBS.mp4"
-run ai-test 170 "$PWD/work/Small_180_SBS.mp4" --ai-test 0.1
 # The headset comes off: the same page as a window on the monitor
 run web-monitor 14 --web "$PAGE?src=clip.mp4" --web-do "wait 4; off; wait 2; on; wait 2; off; wait 1"
 run web-again 14 --web "$PAGE?src=clip.mp4" --web-do "wait 4; off; wait 2; on; wait 2; say; watch; wait 2; say"
@@ -184,26 +181,8 @@ has lean "head=+40,+0,-20cm"
 has place-film "Cinema is here"
 has place-film "\\[room\\] Cinema, 4096×2048"
 has place-missing "can't fetch Lake pier: answer 404"
-has ai-test "\\[ai\\] done: Small_180_SBS AI test.mp4"
-has ai-test "half-equirect 180°, stereo SBS"
 has slow-list "window about access opened"
 has slow-done "macOS has its answer"
-has ai-test "ready after"
-has ai-test "ms per square"
-if [[ ai-test =~ ^($ONLY) ]]; then
-	made="work/Small_180_SBS AI test.mp4"
-	size=$(ffprobe -v error -select_streams v -count_frames -show_entries stream=codec_name,width,height,nb_read_frames -of csv=p=0 "$made" || true)
-	echo "ai-test: $size"
-	[[ "$size" == hevc,1280,640,6 ]] || { echo "ai-test: the file is not as expected"; FAILED=1; }
-	# Both halves show the same as the video; the second not exactly what the first shows
-	for half in 0 3; do
-		ffmpeg -v error -y -i "$made" -vf "select=eq(n\,$half)" -frames:v 1 "out/ai-$half.png" || true
-	done
-	like=$(ffmpeg -i out/ai-0.png -i out/ai-3.png -lavfi ssim -f null - 2>&1 | sed -n 's/.*All:\([0-9.]*\).*/\1/p')
-	echo "ai-test: the halves are alike by $like"
-	awk "BEGIN { exit !($like > 0.65 && $like < 0.9999) }" || { echo "ai-test: the halves do not fit"; FAILED=1; }
-	ffmpeg -v error -y -i out/ai-0.png -i out/ai-3.png -lavfi "vstack" out/shown-ai.png || true
-fi
 has web-again "\\[check\\] page.*2560×1544"
 has web-again "\\[check\\] watching.*4096×2048"
 [[ $FAILED == 0 ]] || exit 1

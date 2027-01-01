@@ -1234,19 +1234,6 @@ final class VideoSource {
     // Serves the asset's bytes when they need correcting (hev1)
     private var loader: RetagLoader?
 
-    // The first half of an AI test is the video as it was, the second is drawn
-    // by the network
-    var isAITest: Bool { source.isLocal && AITest.isTest(source.url) }
-    private var saidAI: Bool?
-    // The name of the half that has just begun
-    func newHalf() -> String? {
-        guard isAITest, player.rate != 0, let length else { return nil }
-        let ai = position >= length / 2
-        guard ai != saidAI else { return nil }
-        saidAI = ai
-        return ai ? "AI" : "Original"
-    }
-
     init(source: MediaSource, device: MTLDevice, asset: AVURLAsset? = nil, loader: RetagLoader? = nil) {
         self.loader = loader
         self.source = source
@@ -1260,8 +1247,8 @@ final class VideoSource {
         player.actionAtItemEnd = .pause
         CVMetalTextureCacheCreate(nil, nil, device, nil, &textureCache)
 
-        // At end of file — stop and rewind to the start (no looping, except for
-        // an AI test); "Play" will start from the beginning
+        // At end of file — stop and rewind to the start (no looping); "Play"
+        // will start from the beginning
         describeTracks(item.asset)
         statusObservation = item.observe(\.status) { [weak self] item, _ in
             guard item.status == .failed else { return }
@@ -1276,10 +1263,6 @@ final class VideoSource {
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
         ) { [weak self] _ in
             self?.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
-            if let self, self.isAITest {
-                self.player.play()
-                return
-            }
             print("[player] end of file")
             if let self {
                 ResumeStore.set(nil, for: self.source.persistenceKey) // watched to the end — restart
@@ -2443,7 +2426,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         tracker.frameLookaheadS = poseLookahead(now: poseTime)
         tracker.leanLimit = min(0.6, 0.45 * (shownDistance ?? screenDistance))
         statLookaheadSum += Double(tracker.frameLookaheadS)
-        if let name = video?.newHalf() { overlay?.showOSD(name, duration: 1.5) }
         let rot = tracker.viewRotation(tilted: !flat)
         // Anchor the panel after recenter is applied (viewQuat is already fresh)
         if reanchorPanel {
@@ -2984,8 +2966,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusTimer: Timer?
     // MKV being remuxed before playback (one at a time)
     var remuxer: Remuxer?
-    var aiTest: AITest?
-    var checkAITest: Double? // `--ai-test <seconds>` (automated checks)
     // File waiting for the user's OK to be retagged hev1 → hvc1 (H key)
     private var hev1Candidate: URL?
     var sweeper: WindowSweeper?
@@ -3084,7 +3064,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onOpenSiteVideo = { [weak self] site, video in
             self?.open(video, from: site)
         }
-        overlay.onAITest = { [weak self] in self?.toggleAITest() }
         overlay.onOpenWeb = { [weak self] in self?.openWeb(nil) }
         renderer.room.onMessage = { [weak renderer] text, seconds in renderer?.overlay?.showOSD(text, duration: seconds) }
         renderer.room.onChange = { [weak renderer] in renderer?.overlay?.roomChanged() }
@@ -3097,9 +3076,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if let id = startPlace { renderer.room.choose(Place.named(id)) }
-        if let checkAITest {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.toggleAITest(seconds: checkAITest) }
-        }
         if let checkPanel {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak renderer] in
                 renderer?.overlay?.showForCheck(checkPanel.page, to: checkPanel.file)
@@ -3990,59 +3966,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // The AI test of the open file, from where it is now: see upscale.swift.
-    // The same button stops it
-    func toggleAITest(seconds: Double = AITest.usualSeconds) {
-        if let aiTest {
-            aiTest.stop()
-            return
-        }
-        guard let renderer, let overlay = renderer.overlay, let video = renderer.video, video.source.isLocal, !video.isAITest,
-              video.colours.isOrdinary else { return }
-        let source = video.source.url, config = renderer.config
-        video.pause()
-        let test = AITest(source: source, from: video.position, seconds: seconds, stereo: config.stereo)
-        aiTest = test
-        func show(_ text: String?) {
-            overlay.aiTestLabel = text.map { "Stop \($0)" } ?? "AI test"
-            overlay.redrawSoon()
-            NSApp.dockTile.badgeLabel = text
-        }
-        show("0%")
-        overlay.aiTestLabel = "Stop (loading)"
-        overlay.redrawSoon()
-        overlay.showOSD("Getting the AI test ready… You can take the headset off", duration: 6)
-        var told = false
-        test.onProgress = { [weak overlay] done, left in
-            show("\(Int(done * 100))%")
-            if let left, !told {
-                told = true
-                print("[ai] about \(Int(left)) s left")
-                overlay?.showOSD("AI test: ready in about \(left < 90 ? "\(Int(left)) seconds" : "\(Int((left / 60).rounded())) minutes")", duration: 6)
-            }
-        }
-        test.onFinish = { [weak self] result in
-            guard let self, let renderer = self.renderer else { return }
-            self.aiTest = nil
-            show(nil)
-            switch result {
-            case .success(let file):
-                // It looks like the video it was made of
-                FormatStore.set(config, for: file.path)
-                // Don't tear anyone out of another film
-                if renderer.web == nil, renderer.video == nil || (renderer.video?.source.url == source && renderer.video?.isPaused == true) {
-                    self.loadVideo(file)
-                } else {
-                    renderer.overlay?.showOSD("The AI test is ready, next to the video", duration: 6)
-                }
-            case .failure(let why):
-                print("[ai] \(why)")
-                renderer.overlay?.showOSD(why.message, duration: 6)
-            }
-        }
-        test.begin()
-    }
-
     // MKV: remux into an MP4 next to it, then play that. Meanwhile the file
     // list stays up (at the MKV's folder) with a progress toast; picking
     // another file cancels
@@ -4085,7 +4008,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         remuxer?.cancel(wait: true)
-        aiTest?.stop(wait: true)
         renderer?.web?.close()
         renderer?.video?.savePosition()
         renderer?.overlay?.hide()
@@ -4142,7 +4064,6 @@ if let i = CommandLine.arguments.firstIndex(of: "--lean") {
     if cm.count == 3 { HeadTracker.pretended = SIMD3(cm[0], cm[1], cm[2]) / 100 }
 }
 UIOverlay.slowList = argument(after: "--slow-list").flatMap(Double.init) ?? 0
-delegate.checkAITest = argument(after: "--ai-test").flatMap(Double.init)
 if let page = argument(after: "--panel"), let file = argument(after: page) {
     delegate.checkPanel = (page, URL(fileURLWithPath: file))
 }

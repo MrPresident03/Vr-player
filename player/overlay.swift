@@ -51,7 +51,7 @@ final class UIOverlay {
         case toggleFlip, fovDown, fovUp
         case cycleSpeed
         case slider(Slider)
-        case showScreen, showPlace, settingsDone, screenReset, toggleLeaning, aiTest
+        case showScreen, showPlace, settingsDone, screenReset, toggleLeaning
         case choosePlace(Place), setClock(ClockPlace)
     }
 
@@ -88,8 +88,6 @@ final class UIOverlay {
     var onOpenFile: ((URL) -> Void)?
     var onOpenSiteVideo: ((URL, SiteVideo) -> Void)? // site, video
     var onOpenWeb: (() -> Void)?
-    var onAITest: (() -> Void)?
-    var aiTestLabel = "AI test"
     // macOS may be about to ask for access, is asking, or has its answer
     var onAccess: ((DiskAccess) -> Void)?
 
@@ -343,9 +341,6 @@ final class UIOverlay {
         if flat {
             // Does the screen stay in place when you lean?
             row.insert(({ [weak self] in self?.renderer?.tracker.leaning ?? true ? "Leaning: on" : "Leaning: off" }, .toggleLeaning), at: 1)
-        } else if let video = renderer?.video, video.source.isLocal, !video.isAITest, video.colours.isOrdinary {
-            // (its file has ordinary colours only: an HDR video would look dull in it)
-            row.insert(({ [weak self] in self?.aiTestLabel ?? "" }, .aiTest), at: 1)
         }
         let w = (976.0 - 17 * Double(row.count - 1)) / Double(row.count)
         for (i, button) in row.enumerated() {
@@ -1225,9 +1220,6 @@ final class UIOverlay {
             closeSettings()
         case .screenReset:
             renderer?.resetScreen()
-            redrawSoon()
-        case .aiTest:
-            onAITest?()
             redrawSoon()
         case .toggleLeaning:
             renderer?.tracker.leaning.toggle()

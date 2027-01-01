@@ -49,7 +49,6 @@ While you wear the headset the mouse belongs to it. Take the headset off and it 
 
 - **Sharpness** under **Screen…** or **Zoom…** makes every video crisper as it plays, web videos too. 50% is the start; 0% leaves the picture alone.
 - **HDR videos** (iPhone, the 10-bit mode of 360° cameras, HDR films) are shown with the colours, contrast and brightness of ordinary ones. **U** turns that off and on, to compare.
-- **AI test** under **Zoom…** (180°/360° files on your Mac, not for HDR ones) shows what AI upscaling would do for a video: it makes a file of four seconds as they are and the same four seconds drawn by a neural network, which plays round and round. Nothing leaves your Mac. The file is next to the video and can be deleted.
 
 ### When a VR video is too close
 
