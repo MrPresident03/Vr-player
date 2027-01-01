@@ -64,3 +64,25 @@ enum FrameWatchdog {
         isStream && !isPlaying
     }
 }
+
+// A file's name as one reads it: without the tags at its end that tell players
+// its format (the list says that in words)
+enum VideoName {
+    private static let tags: Set<String> = [
+        "180", "360", "180X180", "360X180", "VR", "VR180", "VR360", "SBS", "HSBS", "FSBS", "LR", "RL", "TB", "BT", "OU", "HOU", "HTB",
+        "3D", "3DH", "3DV", "MONO", "STEREO", "ABL", "FISHEYE", "FISHEYE190", "MKX200", "MKX220", "RF52", "VRCA220", "ORIGINAL",
+        "4K", "5K", "6K", "7K", "8K", "12K", "UHD", "720P", "1080P", "1440P", "1920P", "2160P", "2880P", "3840P", "4096P",
+        "24FPS", "30FPS", "50FPS", "60FPS", "H264", "H265", "X264", "X265", "HEVC", "AV1", "HDR",
+    ]
+
+    static func plain(_ file: String) -> String {
+        let name = (file as NSString).deletingPathExtension
+        var words = name.split { "_ .-".contains($0) }.map(String.init)
+        let all = words.count
+        while let last = words.last, tags.contains(last.uppercased()) { words.removeLast() }
+        // "Route 360" is a name, and so is one made of nothing else
+        if words.isEmpty || (all - words.count == 1 && !name.contains("_")) { return name }
+        let short = words.count == all ? name : String(name[..<name.range(of: words.last!, options: .backwards)!.upperBound])
+        return short.replacingOccurrences(of: "_", with: " ")
+    }
+}

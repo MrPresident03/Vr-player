@@ -149,7 +149,8 @@ private final class WebBar: NSView, NSTextFieldDelegate {
         for (i, item) in [Item.settings, .larger, .smaller, .keyboard].enumerated() {
             rects[item] = CGRect(x: frame.width - 8 - watch - 54 * Double(i + 1), y: y, width: 48, height: h)
         }
-        let address = CGRect(x: x, y: y, width: rects[.keyboard]!.minX - 6 - x, height: h)
+        let end = Double(rects[.keyboard]!.minX) - 6
+        let address = CGRect(x: x, y: y, width: end - x, height: h)
         rects[.address] = address
 
         field.font = .systemFont(ofSize: 18)
@@ -163,8 +164,8 @@ private final class WebBar: NSView, NSTextFieldDelegate {
         field.placeholderString = "Search or type an address"
         field.delegate = self
         let textHeight = 24.0
-        field.frame = CGRect(x: address.minX + 14, y: address.midY - textHeight / 2,
-                             width: address.width - 28, height: textHeight)
+        field.frame = CGRect(x: address.minX + 20, y: address.midY - textHeight / 2,
+                             width: address.width - 40, height: textHeight)
         addSubview(field)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp,
                                                              .inVisibleRect], owner: self))
@@ -248,10 +249,10 @@ private final class WebBar: NSView, NSTextFieldDelegate {
             style.lineBreakMode = .byClipping
             line.size.width = max(area.width, Self.width(text) + 20)
             if typed.isAllSelected {
-                NSColor(red: 0.30, green: 0.38, blue: 0.85, alpha: 1).setFill()
+                NSColor(red: 0.72, green: 0.36, blue: 0.20, alpha: 1).setFill()
                 CGRect(x: line.minX - 2, y: line.minY - 1, width: Self.width(text) + 4, height: height + 2).fill()
             } else {
-                NSColor(red: 0.62, green: 0.68, blue: 1, alpha: 1).setFill()
+                NSColor.panelAccent.setFill()
                 CGRect(x: line.minX + Self.width(typed.before), y: line.minY - 1, width: 2.5, height: height + 2).fill()
             }
         }
@@ -273,13 +274,13 @@ private final class WebBar: NSView, NSTextFieldDelegate {
             let fill: NSColor
             switch item {
             case .address: fill = NSColor(white: typed != nil ? 0.3 : hovered == item ? 0.26 : 0.2, alpha: 1)
-            case .watch where on: fill = NSColor(red: 0.36, green: 0.42, blue: 0.95, alpha: 1)
-            default: fill = NSColor(white: 0.17, alpha: 1)
+            case .watch where on: fill = NSColor(white: hovered == item ? 1 : 0.92, alpha: 1)
+            default: fill = NSColor(white: on && hovered == item ? 0.34 : 0.16, alpha: 1)
             }
-            (on && hovered == item && item != .address ? fill.blended(withFraction: 0.3, of: .white) ?? fill : fill).setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9).fill()
+            fill.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2).fill()
 
-            let color = NSColor(white: 1, alpha: on ? 1 : 0.3)
+            let color = on && item == .watch ? NSColor(white: 0.09, alpha: 1) : NSColor(white: 1, alpha: on ? 1 : 0.3)
             if let name = Self.symbols[item] {
                 let look = NSImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
                     .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
@@ -296,7 +297,7 @@ private final class WebBar: NSView, NSTextFieldDelegate {
             }
         }
         if progress < 1 {
-            NSColor(red: 0.36, green: 0.42, blue: 0.95, alpha: 1).setFill()
+            NSColor.panelAccent.setFill()
             CGRect(x: 0, y: 0, width: bounds.width * max(0.05, progress), height: 3).fill()
         }
     }

@@ -346,7 +346,7 @@ struct SiteBrowser {
     enum Screen: Equatable { case sites, categories, videos }
 
     static let namesPerPage = 18
-    static let videosPerPage = 8
+    static let videosPerPage = 12
 
     private(set) var screen = Screen.sites
     private(set) var site: URL?
@@ -492,28 +492,6 @@ enum SiteQuality: String, CaseIterable {
 }
 
 // MARK: - Panel layout
-
-// CG coordinates (origin bottom-left) in the 1024×512 panel texture
-enum SiteLayout {
-    // Given from the top, as drawn
-    private static func rect(_ x: Double, _ top: Double, _ width: Double, _ height: Double) -> CGRect {
-        CGRect(x: x, y: 512 - top - height, width: width, height: height)
-    }
-
-    static let sites = rect(20, 16, 190, 52)
-    static let category = rect(218, 16, 388, 52)
-    static let search = rect(614, 16, 390, 52)
-    static let tiles = (0..<8).map { rect(20 + Double($0 % 4) * 248, 84 + Double($0 / 4) * 180, 240, 136) }
-    static let titles = (0..<8).map { rect(20 + Double($0 % 4) * 248, 222 + Double($0 / 4) * 180, 240, 28) }
-    static let names = (0..<18).map { rect(20 + Double($0 % 3) * 332, 84 + Double($0 / 3) * 58, 320, 52) }
-    static let files = rect(20, 446, 200, 50)
-    static let quality = rect(232, 446, 190, 50)
-    static let prev = rect(434, 446, 70, 50)
-    static let pageLabel = rect(512, 446, 164, 50)
-    static let next = rect(684, 446, 70, 50)
-    static let close = rect(804, 446, 200, 50)
-    static let retry = rect(412, 260, 200, 56)
-}
 
 // MARK: - Buffering
 

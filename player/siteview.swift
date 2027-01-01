@@ -1,7 +1,5 @@
 // The Sites page of the headset panel: the list of sites, a site's categories
-// and a grid of its videos. Drawn with CoreGraphics into the panel's texture
-// (UIOverlay owns the cursor and tells which element it is over).
-// Main thread only
+// and a grid of its videos. Main thread only
 import AppKit
 import ImageIO
 
@@ -69,16 +67,8 @@ private final class SiteThumbnails {
 }
 
 final class SiteView {
-    private enum Action {
-        case sites, categories, search, site(URL), category(Int), video(SiteVideo)
-        case files, web, quality, prev, next, close, retry
-    }
-
     var onChange: (() -> Void)?
     var onOpenVideo: ((URL, SiteVideo) -> Void)? // site, video
-    var onFiles: (() -> Void)?
-    var onWeb: (() -> Void)?
-    var onClose: (() -> Void)?
 
     private let client = SiteClient()
     private let store = SiteStore()
@@ -180,80 +170,6 @@ final class SiteView {
 
     // MARK: - Input
 
-    private var elements: [(rect: CGRect, action: Action)] {
-        var out: [(CGRect, Action)] = [(SiteLayout.files, .files), (SiteLayout.close, .close)]
-        if browser.screen != .sites {
-            out.append((SiteLayout.sites, .sites))
-        }
-        if browser.screen != .sites, failure != nil {
-            out.append((SiteLayout.retry, .retry))
-            return out
-        }
-        out.append((SiteLayout.prev, .prev))
-        out.append((SiteLayout.next, .next))
-        switch browser.screen {
-        case .sites:
-            out.append((SiteLayout.quality, .web))
-            out += zip(SiteLayout.names, browser.visible(store.all)).map { ($0, .site($1)) }
-        case .categories:
-            // An ArraySlice keeps the indices of the whole list
-            out += zip(SiteLayout.names, browser.visible(browser.categories).indices).map { ($0, .category($1)) }
-        case .videos:
-            out.append((SiteLayout.quality, .quality))
-            if !browser.categories.isEmpty {
-                out.append((SiteLayout.category, .categories))
-                out.append((SiteLayout.search, .search))
-            }
-            for (i, video) in browser.visible(browser.results).enumerated() {
-                out.append((SiteLayout.tiles[i].union(SiteLayout.titles[i]), .video(video)))
-            }
-        }
-        return out
-    }
-
-    var rects: [CGRect] { elements.map(\.rect) }
-
-    func click(_ index: Int) {
-        let current = elements
-        guard current.indices.contains(index) else { return }
-        if case .search = current[index].action {} else { typing = false }
-        switch current[index].action {
-        case .sites:
-            failure = nil
-            browser.showSites()
-        case .categories:
-            browser.showCategories()
-        case .search:
-            draft = browser.query
-            typing = true
-        case .site(let url):
-            open(url)
-        case .category(let i):
-            draft = ""
-            browser.open(category: i)
-        case .video(let video):
-            if let site = browser.site { onOpenVideo?(site, video) }
-        case .quality:
-            SiteQuality.current = SiteQuality.current.next
-        case .prev:
-            scroll(-1)
-        case .next:
-            scroll(1)
-        case .retry:
-            load()
-        case .files:
-            onFiles?()
-            return
-        case .web:
-            onWeb?()
-            return
-        case .close:
-            onClose?()
-            return
-        }
-        onChange?()
-    }
-
     func scroll(_ delta: Int) {
         guard failure == nil || browser.screen == .sites else { return }
         if browser.page(by: delta, sites: store.all.count) {
@@ -262,144 +178,114 @@ final class SiteView {
         }
     }
 
-    // MARK: - Drawing
-
-    private static let blue = CGColor(red: 0.36, green: 0.42, blue: 0.95, alpha: 0.95)
-    private static let dim = NSColor(white: 0.7, alpha: 1)
-
-    // The current NSGraphicsContext must be ctx
-    func draw(_ ctx: CGContext, hovered: Int) {
-        for (i, element) in elements.enumerated() {
-            let hover = i == hovered
-            switch element.action {
-            case .sites: button(ctx, element.rect, "‹ Sites", hover: hover)
-            case .categories:
-                button(ctx, element.rect, browser.query.isEmpty ? browser.categoryName + "  ▾" : "Search results  ▾",
-                       hover: hover, highlighted: true)
-            case .search:
-                let label = typing ? draft + "▏" : (browser.query.isEmpty ? "Search…" : "“\(browser.query)”")
-                button(ctx, element.rect, label, hover: hover, highlighted: typing)
-            case .site(let url):
-                button(ctx, element.rect, SiteAddress.name(of: url), hover: hover)
-            case .category(let index):
-                let item = browser.categories[index]
-                button(ctx, element.rect, "", hover: hover, highlighted: index == browser.category)
-                text(item.name, in: CGRect(x: element.rect.minX + 14, y: element.rect.minY,
-                                           width: element.rect.width - 100, height: element.rect.height),
-                     size: 22, alignment: .left)
-                text("\(item.videos.count)", in: CGRect(x: element.rect.maxX - 82, y: element.rect.minY,
-                                                        width: 70, height: element.rect.height),
-                     size: 20, color: Self.dim, alignment: .right)
-            case .video(let video):
-                if let slot = SiteLayout.tiles.firstIndex(where: { element.rect.contains($0) }) {
-                    drawTile(ctx, video, slot: slot, hover: hover)
-                }
-            case .files: button(ctx, element.rect, "Files", hover: hover)
-            case .web: button(ctx, element.rect, "🌐 Web", hover: hover)
-            case .quality: button(ctx, element.rect, "Quality: \(SiteQuality.current.label)", hover: hover)
-            case .close: button(ctx, element.rect, "Close", hover: hover)
-            case .prev: button(ctx, element.rect, "◀", hover: hover)
-            case .next: button(ctx, element.rect, "▶", hover: hover)
-            case .retry: button(ctx, element.rect, "Try again", hover: hover)
-            }
+    // Everything but the search field takes the keyboard from it
+    private func act(_ change: @escaping (SiteView) -> Void) -> () -> Void {
+        { [weak self] in
+            guard let self else { return }
+            self.typing = false
+            change(self)
+            self.onChange?()
         }
+    }
 
-        let middle = CGRect(x: 40, y: 300, width: 944, height: 44)
-        let below = CGRect(x: 40, y: 256, width: 944, height: 32)
+    // MARK: - The page
+
+    // title: the page's heading (canvas, name, the line below it, where it ends, what the back button does)
+    func layOut(_ c: Canvas, in area: CGRect, title: (Canvas, String, String, CGFloat, (() -> Void)?) -> Void) {
         let sites = store.all
-        if browser.screen == .sites {
-            text("Sites", in: CGRect(x: 20, y: 444, width: 984, height: 52), size: 28)
+        let pages = browser.pageCount(sites: sites.count)
+        switch browser.screen {
+        case .sites:
+            title(c, "Sites", "Sites with a list of VR videos", area.maxX, nil)
             if sites.isEmpty {
-                text("No sites yet", in: middle, size: 32)
-                text("Click “Add site…” in the VR Player window on your monitor", in: below, size: 22, color: Self.dim)
+                message(c, area, "No sites yet", "Click “Add site…” in the VR Player window on your monitor")
             }
-        } else if let failure {
-            text(failure, in: CGRect(x: 40, y: 340, width: 944, height: 44), size: 28)
-            return
-        } else if loading, browser.results.isEmpty {
-            text("Loading…", in: middle, size: 28, color: Self.dim)
-        } else if browser.screen == .videos, browser.results.isEmpty {
-            text(browser.query.isEmpty ? "No videos here" : "Nothing found", in: middle, size: 28, color: Self.dim)
+            for (i, url) in browser.visible(sites).enumerated() {
+                name(c, slot(i, in: area), symbol: "globe", SiteAddress.name(of: url), count: nil, chosen: false, act { $0.open(url) })
+            }
+
+        case .categories:
+            title(c, browser.site.map { SiteAddress.name(of: $0) } ?? "", "\(browser.categories.count) lists", area.maxX,
+                  act { view in if let site = view.browser.site { view.browser.open(site: site) } })
+            // An ArraySlice keeps the indices of the whole list
+            for (i, index) in browser.visible(browser.categories).indices.enumerated() {
+                let item = browser.categories[index]
+                name(c, slot(i, in: area), symbol: nil, item.name, count: item.videos.count, chosen: index == browser.category, act {
+                    $0.draft = ""
+                    $0.browser.open(category: index)
+                })
+            }
+
+        case .videos:
+            var right = area.maxX
+            if !browser.categories.isEmpty {
+                let field = CGRect(x: right - 236, y: 70, width: 236, height: 50)
+                c.add(.fill(field, radius: 25, typing ? Ink.white(0.22) : c.isOver(field) ? Ink.hover : Ink.rest))
+                if typing { c.add(.ring(field.insetBy(dx: 2, dy: 2), radius: 23, width: 2, Ink.accent)) }
+                c.symbol("magnifyingglass", at: CGPoint(x: field.minX + 27, y: field.midY), size: 18, color: Ink.dim)
+                let words = typing ? draft + "▏" : browser.query
+                c.text(words.isEmpty ? "Search" : words, CGRect(x: field.minX + 48, y: field.minY, width: field.width - 62, height: field.height),
+                       size: 18, color: words.isEmpty ? Ink.dim : Ink.text)
+                c.press(field) { [weak self] in
+                    guard let self else { return }
+                    self.draft = self.browser.query
+                    self.typing = true
+                    self.onChange?()
+                }
+                right = c.pill(right: field.minX - 12, y: 70, symbol: "list.bullet", "Lists", action: act { $0.browser.showCategories() }).minX - 12
+            }
+            title(c, browser.site.map { SiteAddress.name(of: $0) } ?? "", browser.query.isEmpty ? browser.categoryName : "Found: “\(browser.query)”",
+                  right, act {
+                      $0.failure = nil
+                      $0.browser.showSites()
+                  })
+            if let failure {
+                message(c, area, "This site doesn't open", failure)
+                c.button(CGRect(x: area.midX - 90, y: 500, width: 180, height: 54), symbol: "arrow.clockwise", "Try again", look: .main, action: act { $0.load() })
+                return
+            }
+            if browser.results.isEmpty {
+                message(c, area, loading ? "Loading…" : browser.query.isEmpty ? "No videos here" : "Nothing found", "")
+            }
+            let gap: CGFloat = 20, width = (area.width - 3 * gap) / 4, picture = (width * 9 / 16).rounded()
+            for (i, video) in browser.visible(browser.results).enumerated() {
+                let card = CGRect(x: area.minX + CGFloat(i % 4) * (width + gap), y: area.minY + 10 + CGFloat(i / 4) * (picture + 54),
+                                  width: width, height: picture + 36)
+                let key = browser.site.map { "site:" + SiteAddress.name(of: $0) + "|" + video.key }
+                let watched = video.length > 0 ? key.flatMap { ResumeStore.position(for: $0) }.map { $0 / video.length } : nil
+                videoCard(c, card, picture: picture, image: video.thumbnail.flatMap(thumbnails.image), name: video.title, below: "",
+                          length: video.length, watched: watched, badges: [], action: act { view in
+                    if let site = view.browser.site { view.onOpenVideo?(site, video) }
+                })
+            }
         }
-        text("\(browser.page + 1) / \(browser.pageCount(sites: sites.count))",
-             in: SiteLayout.pageLabel, size: 24, color: NSColor(white: 0.8, alpha: 1))
+
+        if pages > 1 {
+            let y = area.maxY - 46
+            c.round("chevron.left", at: CGPoint(x: area.midX - 92, y: y), look: .plain, enabled: browser.page > 0, action: act { $0.scroll(-1) })
+            c.text("\(browser.page + 1) of \(pages)", CGRect(x: area.midX - 60, y: y - 20, width: 120, height: 40), size: 18, color: Ink.dim, align: .center)
+            c.round("chevron.right", at: CGPoint(x: area.midX + 92, y: y), look: .plain, enabled: browser.page + 1 < pages, action: act { $0.scroll(1) })
+        }
     }
 
-    private func drawTile(_ ctx: CGContext, _ video: SiteVideo, slot: Int, hover: Bool) {
-        let tile = SiteLayout.tiles[slot]
-        let outline = CGPath(roundedRect: tile, cornerWidth: 10, cornerHeight: 10, transform: nil)
-        ctx.saveGState()
-        ctx.addPath(outline)
-        ctx.clip()
-        ctx.setFillColor(CGColor(gray: 0.12, alpha: 1))
-        ctx.fill(tile)
-        if let image = video.thumbnail.flatMap(thumbnails.image), image.width > 0, image.height > 0 {
-            // Covers the tile, cropping what sticks out
-            let scale = max(tile.width / CGFloat(image.width), tile.height / CGFloat(image.height))
-            let w = CGFloat(image.width) * scale, h = CGFloat(image.height) * scale
-            ctx.interpolationQuality = .high
-            ctx.draw(image, in: CGRect(x: tile.midX - w / 2, y: tile.midY - h / 2, width: w, height: h))
-        }
-        if let site = browser.site, video.length > 0,
-           let watched = ResumeStore.position(for: "site:" + SiteAddress.name(of: site) + "|" + video.key) {
-            ctx.setFillColor(Self.blue)
-            ctx.fill(CGRect(x: tile.minX, y: tile.minY, width: tile.width * min(1, watched / video.length), height: 6))
-        }
-        ctx.restoreGState()
-
-        if video.length > 0 {
-            let s = Int(video.length.rounded())
-            let time = s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
-                : String(format: "%d:%02d", s / 60, s % 60)
-            badge(ctx, time, right: tile.maxX - 6, y: tile.minY + 10)
-        }
-        if hover {
-            ctx.addPath(outline)
-            ctx.setStrokeColor(Self.blue)
-            ctx.setLineWidth(5)
-            ctx.strokePath()
-        }
-        text(video.title, in: SiteLayout.titles[slot], size: 18,
-             color: hover ? .white : NSColor(white: 0.8, alpha: 1), alignment: .left)
+    private func slot(_ i: Int, in area: CGRect) -> CGRect {
+        let width = (area.width - 36) / 3
+        return CGRect(x: area.minX + CGFloat(i % 3) * (width + 18), y: area.minY + 8 + CGFloat(i / 3) * 92, width: width, height: 76)
     }
 
-    private func button(_ ctx: CGContext, _ rect: CGRect, _ label: String, hover: Bool,
-                        highlighted: Bool = false) {
-        ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 12, cornerHeight: 12, transform: nil))
-        if hover {
-            ctx.setFillColor(Self.blue)
-        } else if highlighted {
-            ctx.setFillColor(CGColor(red: 0.24, green: 0.33, blue: 0.52, alpha: 0.95))
-        } else {
-            ctx.setFillColor(CGColor(red: 0.20, green: 0.22, blue: 0.27, alpha: 0.95))
+    private func name(_ c: Canvas, _ rect: CGRect, symbol: String?, _ name: String, count: Int?, chosen: Bool, _ action: @escaping () -> Void) {
+        c.add(.fill(rect, radius: 24, c.isOver(rect) ? Ink.white(0.19) : chosen ? Ink.white(0.15) : Ink.white(0.085)))
+        if let symbol { c.symbol(symbol, at: CGPoint(x: rect.minX + 38, y: rect.midY), size: 23, color: Ink.accent) }
+        let x = rect.minX + (symbol == nil ? 24 : 68)
+        c.text(name, CGRect(x: x, y: rect.minY, width: rect.maxX - x - (count == nil ? 20 : 78), height: rect.height), size: 19, weight: .semibold)
+        if let count {
+            c.text("\(count)", CGRect(x: rect.maxX - 82, y: rect.minY, width: 60, height: rect.height), size: 17, color: Ink.dim, align: .right)
         }
-        ctx.fillPath()
-        if !label.isEmpty {
-            text(label, in: rect.insetBy(dx: 8, dy: 0), size: 24)
-        }
+        c.press(rect, action)
     }
 
-    private func badge(_ ctx: CGContext, _ label: String, right: CGFloat, y: CGFloat) {
-        let width = NSAttributedString(string: label, attributes: [
-            .font: NSFont.systemFont(ofSize: 16, weight: .semibold)]).size().width + 12
-        let rect = CGRect(x: right - width, y: y, width: width, height: 24)
-        ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 6, cornerHeight: 6, transform: nil))
-        ctx.setFillColor(CGColor(gray: 0, alpha: 0.75))
-        ctx.fillPath()
-        text(label, in: rect, size: 16)
-    }
-
-    // One line, vertically centred, cut with an ellipsis
-    private func text(_ string: String, in rect: CGRect, size: CGFloat, color: NSColor = .white,
-                      alignment: NSTextAlignment = .center) {
-        let style = NSMutableParagraphStyle()
-        style.alignment = alignment
-        style.lineBreakMode = .byTruncatingTail
-        let attributed = NSAttributedString(string: string, attributes: [
-            .font: NSFont.systemFont(ofSize: size, weight: .semibold),
-            .foregroundColor: color, .paragraphStyle: style,
-        ])
-        let height = ceil(attributed.size().height)
-        attributed.draw(in: CGRect(x: rect.minX, y: rect.midY - height / 2, width: rect.width, height: height))
+    private func message(_ c: Canvas, _ area: CGRect, _ text: String, _ below: String) {
+        c.text(text, CGRect(x: area.minX, y: 380, width: area.width, height: 40), size: 26, weight: .semibold, align: .center)
+        c.text(below, CGRect(x: area.minX, y: 424, width: area.width, height: 34), size: 18, color: Ink.dim, align: .center)
     }
 }

@@ -99,11 +99,11 @@ check(local.persistenceKey == "/v/a.mp4" && local.formatName == "a.mp4" && local
 var browser = SiteBrowser()
 check(browser.screen == .sites && browser.pageCount(sites: 0) == 1 && browser.pageCount(sites: 19) == 2, "starts at the sites")
 browser.open(site: base)
-let many = (0..<20).map { SiteVideo(title: "Clip \($0)", length: 0, thumbnail: nil, details: .link(URL(string: "https://e.com/\($0)")!)) }
+let many = (0..<28).map { SiteVideo(title: "Clip \($0)", length: 0, thumbnail: nil, details: .link(URL(string: "https://e.com/\($0)")!)) }
 let categories = [SiteCategory(name: "Many", videos: many)] + library
 browser.show(categories)
-check(browser.results.count == 20 && browser.pageCount(sites: 0) == 3, "first category, paged")
-check(browser.page(by: 1, sites: 0) && Array(browser.visible(browser.results)) == Array(many[8..<16]), "second page")
+check(browser.results.count == 28 && browser.pageCount(sites: 0) == 3, "first category, paged")
+check(browser.page(by: 1, sites: 0) && Array(browser.visible(browser.results)) == Array(many[12..<24]), "second page")
 check(browser.page(by: 5, sites: 0) && browser.page == 2 && !browser.page(by: 1, sites: 0), "stops at the last page")
 check(browser.visible(browser.results).count == 4, "short last page")
 browser.show(categories)
@@ -113,7 +113,7 @@ check(browser.results.map(\.title) == ["Café tour"] && browser.page == 0, "sear
 browser.search("dive reef")
 check(browser.results.count == 1, "every word, any order; the same video in two categories is found once")
 browser.search("")
-check(browser.results.count == 20, "search cleared")
+check(browser.results.count == 28, "search cleared")
 browser.showCategories()
 check(browser.visible(browser.categories).indices == 0..<3, "categories")
 browser.open(category: 2)
@@ -124,18 +124,10 @@ check(browser.categoryName == "Top", "back to the same site: same place")
 browser.open(site: two)
 check(browser.categories.isEmpty && browser.results.isEmpty && browser.page == 0, "another site starts afresh")
 
-// MARK: - Panel layout
-
-func disjoint(_ rects: [CGRect]) -> Bool {
-    rects.indices.allSatisfy { i in rects.indices.allSatisfy { $0 == i || !rects[$0].intersects(rects[i]) } }
-}
-let panel = CGRect(x: 0, y: 0, width: 1024, height: 512)
-let top = [SiteLayout.sites, SiteLayout.category, SiteLayout.search]
-let bottom = [SiteLayout.files, SiteLayout.quality, SiteLayout.prev, SiteLayout.pageLabel, SiteLayout.next, SiteLayout.close]
-check(disjoint(top + SiteLayout.tiles + SiteLayout.titles + bottom), "grid doesn't overlap")
-check(disjoint(top + SiteLayout.names + bottom), "name list doesn't overlap")
-check((top + SiteLayout.tiles + SiteLayout.titles + SiteLayout.names + bottom + [SiteLayout.retry]).allSatisfy(panel.contains), "on the panel")
-check(SiteLayout.tiles[0].minY > SiteLayout.tiles[4].minY, "first row is on top")
+check(VideoName.plain("Big_Buck_Bunny_180_SBS.mp4") == "Big Buck Bunny", "format tags and underscores are not part of the name")
+check(VideoName.plain("film_1080p_30fps_stereo_abl.mp4") == "film", "more tags")
+check(VideoName.plain("Night drive, Route 360.mov") == "Night drive, Route 360", "a number that belongs to the name")
+check(VideoName.plain("2160p_360.mp4") == "2160p_360" && VideoName.plain("Dr. No 3D SBS.mkv") == "Dr. No", "nothing else, and a dot inside")
 
 // MARK: - Frame watchdog (when to try another pixel format)
 

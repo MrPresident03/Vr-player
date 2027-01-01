@@ -46,7 +46,7 @@ struct Uniforms {
     float4 calibR;
     float4 p0;       // mode, stereo, fisheyeFovRad, flipV
     float4 p1;       // gyro in world axes (xyz) + scanout duration (w), seconds
-    float4 p2;       // x: chromatic, y: UI panel visible, zw: cursor (panel texture uv)
+    float4 p2;       // x: chromatic, y: the panel, 0 away … 1 there, zw: cursor (panel texture uv)
     float4 p3;       // panel in tan space: center (xy), half-sizes (zw)
     float4 p4;       // x: has video, y: 1 full-range YUV + 2 for 10 bits, z: BT.2020, w: BGRA frame
     float4 p5;       // x: passthrough on, y: camera FOV (rad), z: brightness, w: camera mode
@@ -410,7 +410,41 @@ fragment float4 fs_main(VSOut in [[stage_in]],
     float3 gyroW = uni.p1.xyz;
     float rowTime = (in.uv.y - 0.5) * uni.p1.w;
 
-    bool chromatic = uni.p2.x > 0.5;
+    // The panel: fixed in space where one looked when it came up, ~1.5 m away.
+    // It is looked up first, because what lies behind its glass is blurred. The
+    // green channel's ray, without the video's flip, into the panel's space
+    float4 uiC = float4(0.0);
+    float frost = 0.0;
+    if (uni.p2.y > 0.0) {
+        float aG = local_x * scale[1];
+        float bG = (local_y - 0.0002302693) * scale[1];
+        float panelTanX = k3 * aG - k4 * bG;
+        float panelTanUp = -(k4 * aG + k3 * bG);
+
+        float3 wDir = (uni.rot * float4(panelTanX, panelTanUp, -1.0, 0.0)).xyz;
+        float3 pDir = (uni.panelInv * float4(wDir, 0.0)).xyz;
+        if (pDir.z < -1e-3) {
+            float disp = eye == 0 ? 0.021 : -0.021;
+            float2 size = 2.0 * uni.p3.zw;
+            float2 at = on_plane(pDir, uni.p16.xyz);
+            float2 tuv = float2(at.x - disp - uni.p3.x, uni.p3.y - at.y) / size + 0.5;
+            float footPanel = 0.000921 * scale[1] * length(float2(k3, k4));
+            if (all(tuv >= 0.0) && all(tuv <= 1.0)) {
+                uiC = sample_desk(ui, smpMip, tuv, footPanel / size);
+                frost = smoothstep(0.5, 0.68, uiC.a) * uni.p2.y;
+                uiC *= uni.p2.y;
+            }
+            // The cursor, a white dot with a dark edge; it can go a little way
+            // beyond the panel (UIOverlay.marginU/V): a click there puts it away
+            if (uni.p2.z > -1.0) {
+                float d = length((tuv - uni.p2.zw) * size);
+                uiC = mix(uiC, float4(0.0, 0.0, 0.0, 1.0), 0.55 * (1.0 - smoothstep(0.0075, 0.0135, d)));
+                uiC = mix(uiC, float4(1.0), 1.0 - smoothstep(0.0068, 0.0068 + 1.5 * footPanel, d));
+            }
+        }
+    }
+
+    bool chromatic = uni.p2.x > 0.5 && frost < 0.99;
     float3 leant = to_screen(uni.p14.xyz, uni.p10) * uni.p15.x;
     int chFrom = chromatic ? 0 : 1;
     int chTo = chromatic ? 2 : 1;
@@ -440,6 +474,8 @@ fragment float4 fs_main(VSOut in [[stage_in]],
         // coordinates (1.84 over 2000 px), turned into tan units by the LUT
         // scale and the calibration matrix
         float pixTan = 0.000921 * scale[ch] * length(float2(k3, k4));
+        // Behind the panel's glass: as if the pixels were that much larger
+        pixTan *= 1.0 + 39.0 * frost;
         float pixAng = pixTan * rsqrt(1.0 + tanx * tanx + tanyDown * tanyDown);
         if (mode == 3) {
             float3 ws = to_screen(w, uni.p10);
@@ -513,7 +549,7 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                 float2 texels = pixTan / (2.0 * uni.p7.xy) * eyeTex;
                 float lod = max(log2(max(texels.x, texels.y)), 0.0);
                 sampled = sample_video(videoY, videoCbCr, smpMip, layout_uv(saturate(suv), stereo, eye), lod, uni.p4,
-                                       uni.p6.w > 0.5, uni.p15.z, max(min(texels.x, texels.y), 0.85));
+                                       uni.p6.w > 0.5, uni.p15.z * (1.0 - frost), max(min(texels.x, texels.y), 0.85));
                 if (uni.p15.w > 0.5) {
                     sampled = ordinary_colours(colours, sampled);
                 }
@@ -607,7 +643,7 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             }
             sampled = hasVideo
                 ? sample_video(videoY, videoCbCr, uni.p6.z > 0.5 ? smpMip : smp, uv, lod, uni.p4,
-                               uni.p6.w > 0.5, uni.p15.z, reachT)
+                               uni.p6.w > 0.5, uni.p15.z * (1.0 - frost), reachT)
                 : float3(0.16); // background when no file is open
             if (hasVideo && uni.p15.w > 0.5) {
                 sampled = ordinary_colours(colours, sampled);
@@ -677,7 +713,7 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             float sy = at.y;
             float2 suv = float2(sx / (2.0 * uni.p8.z) + 0.5, 0.5 - (sy - uni.p8.y) / (2.0 * uni.p8.w));
             if (all(suv >= 0.0) && all(suv <= 1.0)) {
-                float4 sc = sub.sample(smp, suv);
+                float4 sc = sub.sample(smp, suv) * (1.0 - frost);
                 rgb = rgb * (1.0 - sc.a) + sc.rgb;
             }
         }
@@ -703,52 +739,13 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             float halfH = uni.p12.w * float(clock.get_height()) / float(clock.get_width());
             float2 cuv = float2(at.x / (2.0 * uni.p12.w) + 0.5, 0.5 - at.y / (2.0 * halfH));
             if (all(cuv >= 0.0) && all(cuv <= 1.0)) {
-                float4 cc = clock.sample(smp, cuv);
+                float4 cc = clock.sample(smp, cuv) * (1.0 - frost);
                 rgb = rgb * (1.0 - cc.a) + cc.rgb;
             }
         }
     }
 
-    // Control panel: anchored in space along the gaze direction at the moment
-    // it was shown (~1.5 m, slight parallax). The ray direction is transformed
-    // by the current pose into world space, then into panel space; coordinates
-    // use the green channel, without the video flip
-    if (uni.p2.y > 0.5) {
-        float aG = local_x * scale[1];
-        float bG = (local_y - 0.0002302693) * scale[1];
-        float panelTanX = k3 * aG - k4 * bG;
-        float panelTanUp = -(k4 * aG + k3 * bG);
-
-        float3 wDir = (uni.rot * float4(panelTanX, panelTanUp, -1.0, 0.0)).xyz;
-        float3 pDir = (uni.panelInv * float4(wDir, 0.0)).xyz;
-        if (pDir.z < -1e-3) {
-            float disp = eye == 0 ? 0.021 : -0.021;
-            float2 pc = uni.p3.xy;
-            float2 ph = uni.p3.zw;
-            float2 at = on_plane(pDir, uni.p16.xyz);
-            float pu = (at.x - disp - pc.x) / (2.0 * ph.x) + 0.5;
-            float pv = (at.y - pc.y) / (2.0 * ph.y) + 0.5;
-            // Margin around the panel (values match UIOverlay.marginU/V):
-            // the cursor may go past the edge, clicking there hides the panel;
-            // the texture edge is transparent, so clamp_to_edge doesn't smear
-            if (pu >= -0.05 && pu <= 1.05 && pv >= -0.10 && pv <= 1.10) {
-                float2 tuv = float2(pu, 1.0 - pv);
-                float4 uiC = ui.sample(smp, tuv);
-
-                // Virtual cursor: white dot with a dark outline
-                float2 dvec = (tuv - uni.p2.zw) * float2(2.0, 1.0); // panel aspect 2:1
-                float dcur = length(dvec);
-                if (dcur < 0.014) {
-                    uiC = float4(1.0, 1.0, 1.0, 1.0);
-                } else if (dcur < 0.020) {
-                    uiC = float4(0.0, 0.0, 0.0, 1.0);
-                }
-
-                rgb = rgb * (1.0 - uiC.a) + uiC.rgb; // premultiplied alpha
-            }
-        }
-    }
-
+    rgb = rgb * (1.0 - uiC.a) + uiC.rgb; // premultiplied
     return float4(rgb, 1.0);
 }
 """#
@@ -1179,7 +1176,7 @@ struct Uniforms {
     var calibR: SIMD4<Float>
     var p0: SIMD4<Float>
     var p1: SIMD4<Float> // gyro in world axes (xyz) + scanout duration, seconds
-    var p2: SIMD4<Float> // chromatic, panel visible, cursor uv
+    var p2: SIMD4<Float> // chromatic, panel 0…1, cursor uv
     var p3: SIMD4<Float> // panel: center and half-sizes in tan space
     var p4: SIMD4<Float> // has video, full-range YUV (+ 2: 10 bits), BT.2020
     var p5: SIMD4<Float> // passthrough on, camera FOV (rad), brightness, camera mode
@@ -1694,6 +1691,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let video { return video }
         return web?.state == .watching ? web : nil
     }
+    var nowPlaying: String {
+        if let video {
+            return video.source.isLocal ? VideoName.plain(video.source.displayName) : video.source.displayName
+        }
+        return web?.title ?? ""
+    }
     private var formatKey: String? { video?.source.persistenceKey ?? (web?.state == .watching ? web?.videoKey : nil) }
     // H key: retag the open file from hev1 to hvc1 (AppDelegate.fixHEV1)
     var onFixHEV1: (() -> Void)?
@@ -1989,6 +1992,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             config.depth = 0
             return
         }
+        resetFlatScreen()
+    }
+
+    func resetFlatScreen() {
         screenDistance = ScreenGeometry.usual
         screenYaw = 0
         screenPitch = room.place.screenHeight * .pi / 180
@@ -2025,8 +2032,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     var passthrough: PassthroughSource?
     private var pausedByPassthrough = false
     // UI panel in tan space: center and half-sizes (2:1 aspect like the texture)
-    let panelCenter = SIMD2<Float>(0, -0.05)
-    let panelHalf = SIMD2<Float>(0.5, 0.25)
+    // In tangents of the view angle; the size is UIOverlay's: a point is 1/1000
+    let panelCenter = SIMD2<Float>(0, -0.03)
+    let panelHalf = SIMD2(Float(Canvas.size.width), Float(Canvas.size.height)) / 2000
     // Panel anchor in world space: gaze direction (yaw+pitch, no roll)
     // at the moment it was shown
     private var panelAnchor = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
@@ -2547,7 +2555,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         let desk = desktop != nil, page = showsPage || desk
         let open = video?.textureY != nil || webTexture != nil || deskTexture != nil
         let flat = page || !open || config.projection == .flat
-        let sphereMip = !flat && sphereNeedsMip()
+        let panelShown = (overlay?.displayVisible ?? false) && NSEvent.pressedMouseButtons & 0x2 == 0
+        // (the smaller copies also make what is behind the panel's glass blurred)
+        let sphereMip = !flat && (panelShown || sphereNeedsMip())
         if webTexture != nil, flat || sphereMip {
             web?.makeMipmaps(cmd)
         }
@@ -2605,6 +2615,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             panelInv = rot.transpose
         }
 
+        let arrival = overlay?.arrival ?? 1
         let screen = flatScreenParams(flat)
         let subtitle = subtitleParams(flat: flat && open)
         let colours = colourTable()
@@ -2627,11 +2638,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             p2: SIMD4(
                 chromaticEnabled ? 1 : 0,
                 // While RMB is held (scene rotation), hide the panel and cursor
-                (overlay?.displayVisible ?? false) && NSEvent.pressedMouseButtons & 0x2 == 0 ? 1 : 0,
+                panelShown ? arrival : 0,
                 // Show the cursor only with the panel (not with a lone OSD toast)
                 Float((overlay?.active ?? false) ? overlay!.cursorU : -10),
                 Float((overlay?.active ?? false) ? overlay!.cursorV : -10)),
-            p3: SIMD4(panelCenter.x, panelCenter.y, panelHalf.x, panelHalf.y),
+            // It comes up a little as well as fading in
+            p3: SIMD4(panelCenter.x, panelCenter.y, panelHalf.x * (0.94 + 0.06 * arrival), panelHalf.y * (0.94 + 0.06 * arrival)),
             p4: SIMD4(
                 open ? 1 : 0,
                 yuvKind,
@@ -2794,7 +2806,7 @@ final class PlayerView: MTKView {
         // Over the Mac's screens the keys are for the Mac; the panel has but these
         if r.desktop != nil {
             switch event.keyCode {
-            case 53: r.overlay?.hide()
+            case 53: _ = r.overlay?.escape()
             case 15: r.recenter()
             case 25, 29: break
             default: return
@@ -2802,6 +2814,7 @@ final class PlayerView: MTKView {
             if event.keyCode != 25 && event.keyCode != 29 { return }
         }
         switch event.keyCode {
+        case 53 where r.overlay?.escape() == true: break
         case 12, 53: // Q, Esc
             print("[player] quit")
             NSApp.terminate(nil) // cleanup lives in applicationWillTerminate
@@ -3000,7 +3013,7 @@ final class PlayerView: MTKView {
         if moving {
             r.changeDistance(steps: steps)
         } else if overlay.showsList {
-            overlay.scrollPicker(rows: -steps)
+            overlay.scrollList(steps: -steps)
         } else if r.playing != nil || r.desktop != nil {
             r.turnWheel(steps: steps)
         }
@@ -3041,19 +3054,12 @@ final class PlayerView: MTKView {
             if r.playing != nil, r.passthrough?.active != true { togglePause() }
             return
         }
-        if let action = overlay.click() {
-            perform(uiAction: action)
-            overlay.redrawSoon()
-        }
+        overlay.click()
     }
 
     override func mouseUp(with event: NSEvent) {
         if renderer?.web?.mouseUp() == true { return }
-        guard let overlay = renderer?.overlay else { return }
-        if let action = overlay.mouseUp() {
-            perform(uiAction: action)
-            overlay.redrawSoon()
-        }
+        renderer?.overlay?.mouseUp()
     }
 
     func perform(uiAction: UIAction) {
@@ -3062,13 +3068,7 @@ final class PlayerView: MTKView {
         case .playPause: togglePause()
         case .seekBack: seek(by: -15)
         case .seekFwd: seek(by: 15)
-        case .seekBack30: seek(by: -30)
-        case .seekFwd30: seek(by: 30)
-        case .volDown: changeVolume(by: -0.05)
-        case .volUp: changeVolume(by: 0.05)
         case .recenter: r.recenter()
-        case .cycleProjection: cycleProjection()
-        case .cycleStereo: cycleStereo()
         case .seekFraction(let f):
             guard let playing = r.playing, let length = playing.length else { break }
             playing.seek(toSeconds: length * f)
@@ -3141,6 +3141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // `--zoom <percent> <depth>` (automated checks), once a video is up
     var checkZoom: (percent: Float, depth: Int)?
     var checkPanel: (page: String, file: URL)?
+    var panelScript: String?
     // `--desktop`: straight to the Mac's screens
     var opensDesktop = false
     private var hotKey: HotKey?
@@ -3232,6 +3233,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if let id = startPlace { renderer.room.choose(Place.named(id)) }
+        if let panelScript {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak renderer] in renderer?.overlay?.perform(script: panelScript) }
+        }
         if let checkPanel {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak renderer] in
                 renderer?.overlay?.showForCheck(checkPanel.page, to: checkPanel.file)
@@ -3275,6 +3279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.isPaused = true
         view.enableSetNeedsDisplay = false
         playerView = view
+        overlay.onAction = { [weak view] in view?.perform(uiAction: $0) }
         if vrScreen != nil { overlay.catcher = MenuCatcher(target: view) }
         hotKey = HotKey(keyCode: kVK_ANSI_V, modifiers: controlKey | optionKey) { [weak self] in
             self?.renderer.overlay?.togglePanel()
@@ -4349,6 +4354,7 @@ UIOverlay.slowList = argument(after: "--slow-list").flatMap(Double.init) ?? 0
 if let page = argument(after: "--panel"), let file = argument(after: page) {
     delegate.checkPanel = (page, URL(fileURLWithPath: file))
 }
+delegate.panelScript = argument(after: "--panel-do")
 Room.standIn = argument(after: "--places-from").flatMap(URL.init(string:))
 app.delegate = delegate
 app.run()
