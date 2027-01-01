@@ -8,6 +8,7 @@ ONLY="${1:-}"
 rm -rf out work && mkdir -p out work
 APP="$PWD/../player/build/VR Player.app"
 LOG="$HOME/Library/Logs/VRPlayer.log"
+ID=$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")
 
 # Left eye with a test pattern, right eye with the same picture shifted
 ffmpeg -v error -f lavfi -i "testsrc2=s=2048x2048:r=30:d=20" -f lavfi -i "sine=440:d=20" \
@@ -104,9 +105,28 @@ run lean 12 "$PWD/work/film_1080p_30fps_stereo_abl.mp4" --place jupiter --lean 4
 run place-behind 10 "$PWD/work/Test clip_180_SBS.mp4" --place cinema_hall
 run place-only 9 --place cinema_hall
 run place-missing 8 --place lake_pier --places-from http://127.0.0.1:8099/
-for page in screen place; do
+for page in controls picture format place; do
 	run "panel-$page" 8 "$PWD/work/film_1080p_30fps_stereo_abl.mp4" --panel "$page" "$PWD/out/shown-$page.png"
 done
+# The pages of the panel's window: a folder of videos, the places, the settings, and a site's videos below
+mkdir -p "work/Videos/Films in 3D" "work/Videos/From the camera" "work/Videos/Golf trips"
+for copy in "Northern lights_180_SBS" "Storms of Jupiter_180_SBS" "A very long name that does not fit on its card_180_SBS"; do cp work/clip.mp4 "work/Videos/$copy.mp4"; done
+cp work/ball_360_mono.mp4 "work/Videos/Apollo walk_360_mono.mp4"
+cp work/film_1080p_30fps_stereo_abl.mp4 "work/Videos/First tracks.mp4"
+cp "work/Chart HLG.mp4" "work/Videos/Chart in HDR.mp4"
+defaults write "$ID" lastBrowser files
+defaults write "$ID" lastDir "$PWD/work/Videos"
+for page in videos places settings; do
+	run "panel-$page" 9 --place alps --panel "$page" "$PWD/out/shown-$page.png"
+done
+# Its buttons, clicked: a video from the list, pause, the timeline, speed, shape, size, place, back to the list and to the video
+run panel-clicks 30 --panel-do "wait 4; say; click 320 292; wait 4; say; click 640 760; drag 640 687 400 687; wait 1; say; click 853 760; click 916 760; click 940 443; say; \
+click 976 760; drag 900 272 1050 272; drag 360 760 286 760; say; click 1036 760; click 250 461; say; click 640 20; say; click 184 760; say; click 96 158; say; click 640 300; say"
+# A folder with more than fits
+for i in $(seq -w 30); do ln work/clip.mp4 "work/Videos/Golf trips/Hole $i.mp4"; done
+run panel-scroll 18 --panel-do "wait 4; click 829 178; wait 2; wheel 9; wait 3; say; click 320 500; wait 3; say"
+run panel-sites 9 --site 127.0.0.1:8099 --place moon --panel sites "$PWD/out/shown-sites.png"
+run panel-web 12 --web "$PAGE?src=clip.mp4" --panel web "$PWD/out/shown-web.png"
 # A 180° 3D video zoomed out and pushed back (its own copy: both are remembered), and opened again
 cp work/clip.mp4 "work/Zoom clip_180_SBS.mp4"
 run zoom-out 13 "$PWD/work/Zoom clip_180_SBS.mp4" --zoom 45 0
@@ -115,7 +135,7 @@ run zoom-depth 13 "$PWD/work/Zoom clip_180_SBS.mp4" --zoom 100 20
 run zoom-ball 13 "$PWD/work/ball_360_mono.mp4" --zoom 60 4
 run zoom-panel 8 "$PWD/work/Zoom clip_180_SBS.mp4" --panel screen "$PWD/out/shown-zoom.png"
 # macOS asking for access: the list takes long, the window about it comes and goes
-defaults write "$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")" lastBrowser files
+defaults write "$ID" lastBrowser files
 run slow-list 7 --slow-list 30 --monitor-window
 run slow-done 14 --slow-list 5 --monitor-window
 # The Mac's own screens: a picture of this one bent around the head, and its page of the panel
@@ -200,6 +220,19 @@ has desk-picture "desk=picture"
 has desk-denied "\\[desktop\\] denied"
 has desk-denied "\\[desktop\\] window about access"
 if [[ desk-real =~ ^($ONLY) ]]; then grep -a "\[desktop\]\| desk=" out/desk-real.log | head -12; fi
+for page in videos places settings sites web controls picture format place; do has "panel-$page" "shapes drawn in"; done
+has panel-clicks "panel up, videos, Videos, scrolled 0; nothing playing"
+has panel-clicks "seek to 4 s" # (the picture then is the next key frame's)
+has panel-clicks "panel up, player.* paused at"
+has panel-clicks "1.25×, Flat"
+has panel-clicks "panel up, player + picture.*screen 130°, volume 0%"
+has panel-clicks "player + place.*Dark"
+has panel-clicks "panel up, videos.*film\|panel up, videos.*paused"
+has panel-clicks "panel away, player"
+has panel-scroll "Golf trips, scrolled 1[0-9][0-9][0-9]; nothing"
+has panel-scroll "Hole [12][0-9] playing"
+has panel-sites "2 categories, 13 entries"
+if grep -hE "\[panel\] (off the panel|overlap|no symbol)" out/*.log | sort -u | tee out/panel-faults.txt | grep .; then FAILED=1; fi
 has slow-list "window about access opened"
 has slow-done "macOS has its answer"
 has web-again "\\[check\\] page.*2560×1544"

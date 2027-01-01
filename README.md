@@ -22,7 +22,7 @@ Needs macOS 15 or later. The headset's USB cable needs a USB 3 port or adapter. 
 ## Use
 
 - Connect and switch on the headset **before** opening the app, and set the "PS VR2" display to *Extended*, 120 Hz.
-- Move the mouse to show the panel, click to choose. **Files** lists your videos, starting in Movies.
+- Move the mouse to show the panel, click to choose. **Videos** lists your files, starting in Movies; the rail on its left leads to the web, sites, your Mac's screens, places and settings. Over a video you get a bar with the controls; it goes away by itself, or with a click beside it.
 - **Add site…** in the window on your monitor adds a site; it then appears under **Sites** in the headset. The site must publish an open list in the [DeoVR format](https://deovr.com/app/doc). deovr.com itself has closed its own: use the web browser for it.
 
 ### Mouse
@@ -39,16 +39,16 @@ While you wear the headset the mouse belongs to it. Take the headset off and it 
 | Wheel pressed | Recentre | Recentre |
 | Side buttons | −15 s, +15 s | Back, forward |
 
-**Screen…** in the panel has sliders for all of it. Over a web page the panel is behind the gear.
+The sliders button in the bar (**Picture**) has all of it too. Over a web page that is behind the gear.
 
 ### If it makes you queasy
 
 - Keep the screen small enough to see all four of its edges, 55–70°. A picture that fills the whole view feels like moving whenever the camera moves.
-- The screen and the room stay in place when you lean. The player first learns how your headset reports its position: look around a few times until it says so. **Leaning** under **Screen…** turns it off. 180°/360° videos can't do this.
+- The screen and the room stay in place when you lean. The player first learns how your headset reports its position: look around a few times until it says so. **Stays put when you lean** in **Picture** or **Settings** turns it off. 180°/360° videos can't do this.
 
 ### Sharper videos
 
-- **Sharpness** under **Screen…** or **Zoom…** makes every video crisper as it plays, web videos too. 50% is the start; 0% leaves the picture alone.
+- **Sharpness** in **Picture** makes every video crisper as it plays, web videos too. 50% is the start; 0% leaves the picture alone.
 - **HDR videos** (iPhone, the 10-bit mode of 360° cameras, HDR films) are shown with the colours, contrast and brightness of ordinary ones. **U** turns that off and on, to compare.
 
 ### When a VR video is too close
@@ -58,15 +58,15 @@ Some 180° videos are filmed so close that your eyes have to cross. Look at what
 1. Turn the **wheel** down to zoom out. That also eases your eyes.
 2. If it still strains, hold the **right button** and turn the wheel down to push the 3D back. A few steps are enough: too many and the far background doubles.
 
-Both have sliders under **Zoom…** in the panel, and both are remembered for each video. **A** undoes them.
+Both have sliders in **Picture**, and both are remembered for each video. **A** undoes them.
 
 ### Places and the clock
 
-**Place…** in the panel changes what is around the screen. The first five are made for this player, with a picture for each eye. A place is fetched the first time you choose it (5–60 MB) and kept on the Mac. **Room light** dims them. The clock can sit above the screen, stay in view, or be off.
+**Places** (the mountains) changes what is around the screen. The first five are made for this player, with a picture for each eye. A place is fetched the first time you choose it (5–60 MB) and kept on the Mac. **Light** dims them. The clock can sit above the screen, stay in view, or be off.
 
 ### Your Mac's screens
 
-Click **🖥 Mac** in the headset's panel, or **Show Mac in headset** in the window on your monitor. Your screens come up bent around you, and the mouse and keyboard work on the Mac as always, in every app.
+Click **My Mac** in the headset's panel, or **Show Mac in headset** in the window on your monitor. Your screens come up bent around you, and the mouse and keyboard work on the Mac as always, in every app.
 
 - **The button on the headset**, or **⌃⌥V**, brings up the panel: size, distance, height, curve, sound, place, and **Close**. Press again (or click beside it, or **Esc**) and the mouse is back on the Mac. Hold the button to centre the screen in front of you.
 - macOS has to allow it first: a window on your monitor says what to click. macOS then asks once more whether VR Player may "bypass the window picker": click **Allow**. It asks again after every update. Nothing is saved or sent.
@@ -75,7 +75,7 @@ Click **🖥 Mac** in the headset's panel, or **Show Mac in headset** in the win
 
 ### Websites
 
-Click **🌐 Web** in the headset's panel. The mouse and keyboard then belong to the page; the wheel scrolls.
+Click **Web** in the headset's panel. The mouse and keyboard then belong to the page; the wheel scrolls.
 
 1. Open DeoVR, YouTube or any address, and start a video.
 2. Click **Watch in VR**, or the site's own full-screen button.
@@ -95,7 +95,7 @@ Click **🌐 Web** in the headset's panel. The mouse and keyboard then belong to
 | 9 0 | Brightness | J | Subtitles |
 | + − | Screen size; zoom in 180°/360° | A | Undo all picture changes |
 | , . | 3D closer / farther | U | HDR colours on / off |
-| B | See the room | Esc | Quit |
+| B | See the room | Esc | Close what is open, else quit |
 
 The log is `~/Library/Logs/VRPlayer.log`.
 

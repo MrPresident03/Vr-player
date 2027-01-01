@@ -12,6 +12,7 @@ final class VideoMetaCache {
         var thumb: CGImage?
         var durationS: Double?
         var dims: CGSize?
+        var hdr = false
     }
 
     private var cache: [String: Meta] = [:]
@@ -50,25 +51,39 @@ final class VideoMetaCache {
             let asset = AVURLAsset(url: url)
             let duration = (try? await asset.load(.duration))?.seconds
             var dims: CGSize?
+            var hdr = false
             if let track = try? await asset.loadTracks(withMediaType: .video).first {
                 dims = try? await track.load(.naturalSize)
+                let kind = (try? await track.load(.formatDescriptions))?.first
+                    .flatMap { CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_TransferFunction) } as? String
+                hdr = kind == kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String
+                    || kind == kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String
             }
 
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
-            gen.maximumSize = CGSize(width: 256, height: 256)
+            gen.maximumSize = CGSize(width: 960, height: 480)
             gen.requestedTimeToleranceBefore = .positiveInfinity
             gen.requestedTimeToleranceAfter = .positiveInfinity
             let t = CMTime(seconds: min(20, (duration ?? 20) * 0.15), preferredTimescale: 600)
             var thumb = try? await gen.image(at: t).image
 
-            // For SBS video (aspect ≥ 1.9) take only the left eye
-            if let th = thumb, let d = dims, d.height > 0, d.width / d.height > 1.9 {
-                thumb = th.cropping(
-                    to: CGRect(x: 0, y: 0, width: th.width / 2, height: th.height)) ?? th
+            // One eye only, and of a 360° video the part that is straight ahead
+            if let frame = thumb, let dims, dims.height > 0 {
+                var found = PlaybackConfig.detect(from: url.lastPathComponent)
+                _ = found.apply(projectionKind: nil, viewPacking: nil, multiview: false, width: Int(dims.width), height: Int(dims.height))
+                var part = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
+                if found.config.stereo == .sbs { part.size.width /= 2 }
+                if found.config.stereo == .tb { part.size.height /= 2 }
+                switch found.config.projection {
+                case .equirect360: part = part.insetBy(dx: part.width * 0.3, dy: part.height * 0.28)
+                case .equirect180, .fisheye: part = part.insetBy(dx: part.width * 0.14, dy: part.height * 0.25)
+                case .flat, .cube: break
+                }
+                thumb = frame.cropping(to: part) ?? frame
             }
 
-            let meta = Meta(thumb: thumb, durationS: duration, dims: dims)
+            let meta = Meta(thumb: thumb, durationS: duration, dims: dims, hdr: hdr)
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.cache[url.path] = meta

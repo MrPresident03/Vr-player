@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15 # (macos-latest: often no machine for a quarter of an hour)
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4

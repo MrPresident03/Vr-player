@@ -143,19 +143,19 @@ final class WebKeyboard: NSView {
             case .shift: title = "⇧"; if shifted { fill = NSColor(white: 0.62, alpha: 1) }
             case .symbols: title = showsSymbols ? "abc" : "#+="
             case .delete: title = "⌫"
-            case .enter: title = "⏎"; fill = NSColor(red: 0.30, green: 0.36, blue: 0.85, alpha: 1)
+            case .enter: title = "⏎"; fill = NSColor(red: 0.80, green: 0.42, blue: 0.26, alpha: 1)
             case .left: title = "◀"
             case .right: title = "▶"
             case .hide: title = "⌄"
             }
             if case .text = item.key {} else if fill == NSColor(white: 0.24, alpha: 1) { fill = NSColor(white: 0.17, alpha: 1) }
             if pressed?.index == i {
-                fill = NSColor(red: 0.55, green: 0.62, blue: 1, alpha: 1)
+                fill = NSColor(white: 0.75, alpha: 1)
             } else if hovered == i {
-                fill = NSColor(red: 0.36, green: 0.42, blue: 0.95, alpha: 1)
+                fill = NSColor(white: 0.42, alpha: 1)
             }
             fill.setFill()
-            NSBezierPath(roundedRect: item.rect, xRadius: 10, yRadius: 10).fill()
+            NSBezierPath(roundedRect: item.rect, xRadius: 15, yRadius: 15).fill()
             let text = NSAttributedString(string: title, attributes: [
                 .font: NSFont.systemFont(ofSize: title.count > 1 ? 21 : 28, weight: .medium), .foregroundColor: NSColor.white])
             let size = text.size()

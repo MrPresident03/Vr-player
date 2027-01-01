@@ -8,7 +8,7 @@ all: app
 
 # Files that need only Foundation (no AppKit, no libusb): also built into the checks
 CORE = media.swift sites.swift streamloader.swift hevtag.swift webpages.swift places.swift pacing.swift headposition.swift diskaccess.swift hdr.swift deskspace.swift
-APP_SWIFT = main.swift overlay.swift sweeper.swift meta.swift passthrough.swift remux.swift subtitles.swift siteview.swift controls.swift audio.swift webview.swift webkeyboard.swift room.swift desktop.swift
+APP_SWIFT = main.swift overlay.swift canvas.swift pages.swift sweeper.swift meta.swift passthrough.swift remux.swift subtitles.swift siteview.swift controls.swift audio.swift webview.swift webkeyboard.swift room.swift desktop.swift
 
 test: $(CORE) tests/main.swift
 	mkdir -p build
@@ -41,14 +41,14 @@ build/AppIcon.icns: icon.png
 # The bundle is needed for more than launching from Finder: without Info.plist
 # macOS cannot show the external-disk access prompt, and reading the volume
 # hangs forever. libusb travels inside it, so nothing has to be installed
-app: $(BIN) build/AppIcon.icns Info.plist environment.jpg agent.js
+app: $(BIN) build/AppIcon.icns Info.plist environment.jpg places.jpg agent.js
 	rm -rf "$(APP)"
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources" "$(APP)/Contents/Frameworks"
 	cp Info.plist "$(APP)/Contents/Info.plist"
 	plutil -replace CFBundleShortVersionString -string "$(VERSION)" "$(APP)/Contents/Info.plist"
 	plutil -replace CFBundleVersion -string "$(VERSION)" "$(APP)/Contents/Info.plist"
 	cp $(BIN) "$(APP)/Contents/MacOS/vrplayer"
-	cp environment.jpg agent.js build/AppIcon.icns ../LICENSE ../THIRD-PARTY.md "$(APP)/Contents/Resources/"
+	cp environment.jpg places.jpg agent.js build/AppIcon.icns ../LICENSE ../THIRD-PARTY.md "$(APP)/Contents/Resources/"
 	cp $(LIBUSB)/lib/libusb-1.0.0.dylib "$(APP)/Contents/Frameworks/"
 	chmod u+w "$(APP)/Contents/Frameworks/libusb-1.0.0.dylib"
 	install_name_tool -id @rpath/libusb-1.0.0.dylib "$(APP)/Contents/Frameworks/libusb-1.0.0.dylib"
