@@ -23,10 +23,12 @@ struct Place: Equatable {
     var reach: Float = 0
 
     // Ours are kept with the app's releases. The photographs come from Poly Haven
-    // (polyhaven.com), public domain (CC0)
+    // (polyhaven.com), public domain (CC0). Two of them it lists but no longer
+    // has as pictures (404): those were made from its originals
+    private static let keptHere: Set<String> = ["umhlanga_sunrise", "moonlit_golf"]
     var download: URL? {
         if Place.builtIn.contains(id) { return nil }
-        return URL(string: isOurs ? "https://github.com/MrPresident03/Vr-player/releases/download/places-1/\(id).jpg"
+        return URL(string: isOurs || Place.keptHere.contains(id) ? "https://github.com/MrPresident03/Vr-player/releases/download/places-1/\(id).jpg"
                                   : "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/\(id).jpg")
     }
 

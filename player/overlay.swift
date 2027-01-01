@@ -34,7 +34,7 @@ final class UIOverlay {
     static let marginU = 0.05
     static let marginV = 0.10
 
-    private enum PanelMode { case controls, picker, format, sites, screen, place }
+    private enum PanelMode { case controls, picker, format, sites, screen, place, desktop }
 
     private enum ButtonAction {
         case ui(UIAction)
@@ -42,6 +42,7 @@ final class UIOverlay {
         case pickerUp, pickerDown, pickerCancel, pickerDrives
         case showSites
         case showWeb
+        case showDesktop, closeDesktop, deskSound
         case site(Int) // element of SiteView
         case stopVideo // close the file and return to the list
         case timeline
@@ -55,7 +56,8 @@ final class UIOverlay {
         case choosePlace(Place), setClock(ClockPlace)
     }
 
-    private enum Slider { case volume, size, distance, height, side, zoom, depth, sharpness, brightness, light }
+    private enum Slider { case volume, size, distance, height, side, zoom, depth, sharpness, brightness, light,
+                               deskSize, deskDistance, deskHeight, deskBend }
 
     private struct Button {
         let rect: CGRect // CG texture coordinates (origin bottom-left)
@@ -88,6 +90,10 @@ final class UIOverlay {
     var onOpenFile: ((URL) -> Void)?
     var onOpenSiteVideo: ((URL, SiteVideo) -> Void)? // site, video
     var onOpenWeb: (() -> Void)?
+    var onOpenDesktop: (() -> Void)?
+    var onCloseDesktop: (() -> Void)?
+    // Takes the mouse for the panel while it is up over the Mac's screens
+    var catcher: MenuCatcher?
     // macOS may be about to ask for access, is asking, or has its answer
     var onAccess: ((DiskAccess) -> Void)?
 
@@ -284,6 +290,7 @@ final class UIOverlay {
         switch page {
         case "screen": mode = .screen; buildScreenButtons()
         case "place": mode = .place; buildPlaceButtons()
+        case "desktop": mode = .desktop; buildDesktopButtons()
         case "format": mode = .format; buildFormatButtons()
         default: mode = .controls; buildControlButtons()
         }
@@ -304,6 +311,8 @@ final class UIOverlay {
     private func closeSettings() {
         if settingsOverPage {
             hide()
+        } else if renderer?.desktop != nil {
+            showDesktopPage()
         } else if renderer?.playing != nil {
             showControls()
         } else {
@@ -349,6 +358,55 @@ final class UIOverlay {
         }
     }
 
+    // MARK: The Mac's screens
+
+    // They are up: the mouse and the keyboard are the Mac's until the panel comes
+    func desktopOpened() {
+        hide()
+        siteView.disappear()
+        metaCache.cancelPending()
+        mode = .desktop
+        buildDesktopButtons()
+    }
+
+    func desktopClosed() { openBrowser() }
+
+    private func showDesktopPage() {
+        mode = .desktop
+        buildDesktopButtons()
+        redrawSoon()
+    }
+
+    // The button on the headset, or ⌃⌥V
+    func togglePanel() {
+        guard hmdWorn, renderer?.passthrough?.active != true, pageWithMouse == nil else { return }
+        if active {
+            guard renderer?.desktop != nil || renderer?.playing != nil else { return }
+            hide()
+        } else {
+            if renderer?.desktop != nil { showDesktopPage() } else if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+            show()
+            print("[player] panel called up")
+        }
+    }
+
+    private func buildDesktopButtons() {
+        let rows: [(String, Slider)] = [("Size", .deskSize), ("Distance", .deskDistance), ("Up / down", .deskHeight),
+                                        ("Curve", .deskBend), ("Brightness", .brightness)]
+        buttons = rows.enumerated().map { i, row in
+            Button(rect: rowOfSettings(i, of: rows.count), label: { row.0 }, action: .slider(row.1))
+        }
+        let row: [(String, ButtonAction)] = [
+            ("Recenter", .ui(.recenter)), ("Reset", .screenReset), ("Place…", .showPlace),
+            (DesktopSound.toHeadset ? "Sound: headset" : "Sound: Mac", .deskSound), ("Close", .closeDesktop)]
+        let widths = [180.0, 130, 150, 290, 162]
+        var x = 24.0
+        for (button, w) in zip(row, widths) {
+            buttons.append(Button(rect: CGRect(x: x, y: 14, width: w, height: 60), label: { button.0 }, action: button.1))
+            x += w + 16
+        }
+    }
+
     private func buildPlaceButtons() {
         guard let room = renderer?.room else { return }
         let w = 184.0, h = 58.0 // three rows of five
@@ -366,8 +424,9 @@ final class UIOverlay {
             buttons.append(Button(rect: CGRect(x: 180 + Double(i) * 277, y: 96, width: 266, height: 62),
                                   label: { clock.label }, action: .setClock(clock), highlighted: room.clock == clock))
         }
-        for (i, button) in [(screenTitle, ButtonAction.showScreen), ("Done", .settingsDone)].enumerated() {
-            buttons.append(Button(rect: CGRect(x: 24 + Double(i) * 496, y: 14, width: 480, height: 60),
+        let last = (renderer?.desktop == nil ? [(screenTitle, ButtonAction.showScreen)] : []) + [("Done", .settingsDone)]
+        for (i, button) in last.enumerated() {
+            buttons.append(Button(rect: CGRect(x: 24 + Double(i) * 496, y: 14, width: last.count == 1 ? 976 : 480, height: 60),
                                   label: { button.0 }, action: button.1))
         }
     }
@@ -408,6 +467,10 @@ final class UIOverlay {
         case .sharpness: return (Double(r.sharpness), "\(Int((r.sharpness * 100).rounded()))%")
         case .brightness: return (part(HeadsetBrightness.value, 0.1, 1), "\(Int((HeadsetBrightness.value * 100).rounded()))%")
         case .light: return (part(r.room.brightness, 0, 2), "\(Int((r.room.brightness * 100).rounded()))%")
+        case .deskSize: return (part(r.deskDegrees, 40, 200), "\(Int(r.deskDegrees))°")
+        case .deskDistance: return (Double(log(r.deskDistance) / log(6)), String(format: "%.1f m", r.deskDistance))
+        case .deskHeight: return (part(r.deskPitch, -0.6, 0.6), "\(Int((r.deskPitch * 180 / .pi).rounded()))°")
+        case .deskBend: return (Double(r.deskBend), r.deskBend == 0 ? "flat" : "\(Int((r.deskBend * 100).rounded()))%")
         }
     }
 
@@ -439,6 +502,10 @@ final class UIOverlay {
             let value = 0.1 + part * 0.9
             if abs(value - HeadsetBrightness.value) >= 0.05 { _ = HeadsetBrightness.change(by: value - HeadsetBrightness.value) }
         case .light: r.room.brightness = part * 2
+        case .deskSize: r.deskDegrees = (40 + part * 160).rounded()
+        case .deskDistance: r.deskDistance = powf(6, part)
+        case .deskHeight: r.deskPitch = -0.6 + part * 1.2
+        case .deskBend: r.deskBend = (part * 20).rounded() / 20
         }
     }
 
@@ -795,6 +862,7 @@ final class UIOverlay {
             ("💾 Drives", .pickerDrives),
             ("Sites", .showSites),
             ("🌐 Web", .showWeb),
+            ("🖥 Mac", .showDesktop),
             renderer?.playing == nil ? ("Place…", .showPlace) : ("Cancel", .pickerCancel),
         ]
         let bw = (w - Double(bottom.count - 1) * gap) / Double(bottom.count)
@@ -841,13 +909,24 @@ final class UIOverlay {
 
     // Called every frame from the render loop
     func tick() {
-        let (dx, dy) = CGGetLastMouseDelta()
+        let (dx, dy) = mouseMovement()
         let moved = dx != 0 || dy != 0
         updateMouse(moved: moved)
         updateStrayCursor()
         // While the right button is held, the mouse moves the screen or tilts
         // the scene: don't move the panel cursor and don't show the panel
         let rightHeld = NSEvent.pressedMouseButtons & 0x2 != 0
+
+        // Over the Mac's screens the panel doesn't come by itself
+        if renderer?.desktop != nil, !active {
+            keepMouseOnScreens()
+            if osdDirty || osdShown != osdActive {
+                osdDirty = false
+                osdShown = osdActive
+                redraw()
+            }
+            return
+        }
 
         // A web page takes the mouse instead of the panel
         if let web = pageWithMouse {
@@ -867,7 +946,7 @@ final class UIOverlay {
             lastButtonHeld = CACurrentMediaTime()
         }
 
-        if moved && NSApp.isActive {
+        if moved && hasInput {
             lastActivity = CACurrentMediaTime()
             if active && !rightHeld {
                 cursorU = min(1 + Self.marginU, max(-Self.marginU, cursorU + Double(dx) / 900.0))
@@ -911,7 +990,7 @@ final class UIOverlay {
         // whoever puts on the headset won't guess to move the mouse, so keep
         // the file list on screen ourselves
         if !active && hmdWorn && NSApp.isActive && renderer?.video == nil && renderer?.web == nil
-            && renderer?.passthrough?.active != true {
+            && renderer?.desktop == nil && renderer?.passthrough?.active != true {
             if mode != .picker && mode != .sites {
                 openBrowser()
             } else {
@@ -929,8 +1008,8 @@ final class UIOverlay {
             return
         }
 
-        // Another app is in front
-        if !NSApp.isActive {
+        // Another app is in front (and not just still giving way)
+        if !hasInput, CACurrentMediaTime() - shownAt > 1 {
             hide()
             return
         }
@@ -942,7 +1021,7 @@ final class UIOverlay {
 
         // While RMB is held, the file picker is open or the timeline is being
         // dragged — auto-hide doesn't tick
-        if rightHeld || mode == .picker || mode == .sites || mode == .screen || mode == .place || scrubbing {
+        if rightHeld || mode == .picker || mode == .sites || mode == .screen || mode == .place || mode == .desktop || scrubbing {
             lastActivity = CACurrentMediaTime()
             if rightHeld {
                 return
@@ -977,7 +1056,7 @@ final class UIOverlay {
         hmdWorn = worn
         if !worn {
             hide()
-        } else if !NSApp.isActive {
+        } else if !NSApp.isActive, renderer?.desktop == nil {
             comeToFront()
         }
         updateMouse(moved: false)
@@ -988,6 +1067,26 @@ final class UIOverlay {
     // to the window under it, and a click brought another app to the front,
     // after which the panel no longer came up
     private func updateMouse(moved: Bool) {
+        // The Mac's screens are up: the mouse is the Mac's, and the panel's only
+        // while that is there
+        if renderer?.desktop != nil {
+            behindSince = nil
+            if mouseCaptured { releaseMouse() }
+            guard let catcher, let frame = vrFrameCG else { return }
+            if active, !catcher.isVisible {
+                caughtFrom = CGEvent(source: nil)?.location
+                catcher.raise(over: NSRect(x: frame.minX, y: NSScreen.screens[0].frame.height - frame.maxY,
+                                           width: frame.width, height: frame.height))
+                park(at: CGPoint(x: frame.midX, y: frame.midY))
+            } else if !active, catcher.isVisible {
+                dropCatcher()
+            } else if active, let at = CGEvent(source: nil)?.location,
+                      !frame.insetBy(dx: frame.width / 4, dy: frame.height / 4).contains(at) {
+                park(at: CGPoint(x: frame.midX, y: frame.midY)) // room to move in every direction
+            }
+            return
+        }
+        dropCatcher()
         // Free for the monitor: headset off, no headset, a dialog there, or the
         // cameras are on to look at the room (and perhaps the Mac)
         let ours = DiskAccess.mouseInHeadset(worn: hmdWorn, hasHeadset: vrFrameCG != nil, dialog: NSApp.modalWindow != nil,
@@ -1006,6 +1105,38 @@ final class UIOverlay {
         } else {
             releaseMouse()
         }
+    }
+
+    // Where the mouse was when the panel took it from the Mac
+    private var caughtFrom: CGPoint?
+
+    private func dropCatcher() {
+        guard let catcher, catcher.isVisible else { return }
+        catcher.orderOut(nil)
+        if let caughtFrom { park(at: caughtFrom) }
+        caughtFrom = nil
+    }
+
+    // Without the second call macOS holds the mouse still for a moment
+    private func park(at point: CGPoint) {
+        CGWarpMouseCursorPosition(point)
+        CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
+    // The mouse and the keys are ours
+    private var hasInput: Bool { NSApp.isActive || catcher?.isVisible == true }
+
+    private func mouseMovement() -> (Double, Double) {
+        if let catcher, catcher.isVisible { return catcher.takeMovement() }
+        let (dx, dy) = CGGetLastMouseDelta()
+        return (Double(dx), Double(dy))
+    }
+
+    // The headset's display lies next to the others, and there the arrow would be lost
+    private func keepMouseOnScreens() {
+        guard hmdWorn, let frame = vrFrameCG, let at = CGEvent(source: nil)?.location, frame.contains(at),
+              let back = DeskLayout.nearest(at, on: renderer?.desktop?.layout.screens.map(\.frame) ?? []) else { return }
+        park(at: back)
     }
 
     // Something else came to the front while the headset is on, where it can't
@@ -1031,7 +1162,7 @@ final class UIOverlay {
         // While captured the cursor stays hidden
         guard !mouseCaptured else { return }
         var wantHidden = false
-        if hmdWorn, NSApp.isActive,
+        if hmdWorn, NSApp.isActive, renderer?.desktop == nil,
            let frame = vrFrameCG, let pos = CGEvent(source: nil)?.location {
             wantHidden = frame.contains(pos)
         }
@@ -1073,8 +1204,11 @@ final class UIOverlay {
         return frames.first { $0 != vrFrameCG }.map { CGPoint(x: $0.midX, y: $0.midY) }
     }
 
+    private var shownAt = 0.0
+
     private func show() {
         active = true
+        shownAt = CACurrentMediaTime()
         cursorU = 0.5
         cursorV = 0.5
         renderer?.anchorPanel() // pin the panel in front of the current gaze
@@ -1092,6 +1226,7 @@ final class UIOverlay {
             mode = .controls
             buildControlButtons()
         }
+        if renderer?.desktop != nil { updateMouse(moved: false) } // gives it back at once
     }
 
     // The wheel nudges the mouse too: that must not bring up the panel
@@ -1118,7 +1253,9 @@ final class UIOverlay {
             // Click outside buttons (or on the margin around the panel) hides
             // the panel. Without an open video keep the file list: behind it
             // is an empty scene
-            if mode == .screen || mode == .place {
+            if renderer?.desktop != nil {
+                hide()
+            } else if mode == .screen || mode == .place {
                 closeSettings()
             } else if renderer?.playing != nil || (mode != .picker && mode != .sites) {
                 hide()
@@ -1159,6 +1296,14 @@ final class UIOverlay {
             openSites()
         case .showWeb:
             onOpenWeb?()
+        case .showDesktop:
+            onOpenDesktop?()
+        case .closeDesktop:
+            onCloseDesktop?()
+        case .deskSound:
+            DesktopSound.toHeadset.toggle()
+            print("[desktop] sound: \(DesktopSound.toHeadset ? "headset" : "as the Mac is set")")
+            showDesktopPage()
         case .site(let i):
             siteView.click(i)
             redrawSoon()
@@ -1220,6 +1365,7 @@ final class UIOverlay {
             closeSettings()
         case .screenReset:
             renderer?.resetScreen()
+            if renderer?.desktop != nil { renderer?.recenter() }
             redrawSoon()
         case .toggleLeaning:
             renderer?.tracker.leaning.toggle()
@@ -1367,7 +1513,7 @@ final class UIOverlay {
             let fontSize: CGFloat
             switch mode {
             case .picker, .place: fontSize = 26
-            case .format, .screen: fontSize = 28
+            case .format, .screen, .desktop: fontSize = 28
             default: fontSize = 32
             }
             drawText(b.label(), in: b.rect, size: fontSize, color: .white,
@@ -1405,6 +1551,8 @@ final class UIOverlay {
         case .screen:
             drawText(renderer?.showsScreen ?? true ? "Screen" : "Video around you", in: topRect, size: 30,
                      color: NSColor(white: 0.92, alpha: 1))
+        case .desktop:
+            drawText("Your Mac", in: topRect, size: 30, color: NSColor(white: 0.92, alpha: 1))
         case .place:
             drawText("Where you watch", in: topRect, size: 30, color: NSColor(white: 0.92, alpha: 1))
         }

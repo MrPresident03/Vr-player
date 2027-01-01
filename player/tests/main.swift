@@ -292,7 +292,9 @@ check(Place.named("nowhere").id == "space" && Place.named(nil).download == nil
       && Place.named("cinema_hall").download?.absoluteString
         == "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/cinema_hall.jpg"
       && Place.named("saturn").download?.absoluteString
-        == "https://github.com/MrPresident03/Vr-player/releases/download/places-1/saturn.jpg", "where a place comes from")
+        == "https://github.com/MrPresident03/Vr-player/releases/download/places-1/saturn.jpg"
+      && Place.named("moonlit_golf").download?.absoluteString
+        == "https://github.com/MrPresident03/Vr-player/releases/download/places-1/moonlit_golf.jpg", "where a place comes from")
 check(Set(Place.all.map(\.id)).count == Place.all.count && Place.all.count <= 15
       && Place.named("moon").lightAlone == 1 && Place.named("dark").lightAlone == 0, "the places fit their page")
 check(Place.isPhoto(Data([0xFF, 0xD8, 0xFF, 0xE0]), bytes: 5_000_000)
@@ -466,6 +468,29 @@ func inHeadset(worn: Bool = true, _ access: DiskAccess = .none, dialog: Bool = f
 }
 check(inHeadset() && !inHeadset(.mayAsk) && inHeadset(.asking) && !inHeadset(worn: false, .asking) && !inHeadset(dialog: true),
       "the mouse is on the monitor when macOS asks, and the menu in the headset still works while it waits")
+
+// MARK: - The Mac's screens
+
+let wideScreen = DeskLayout.Screen(id: 1, frame: CGRect(x: 0, y: 0, width: 3440, height: 1440), scale: 1)
+let alone = DeskLayout(screens: [wideScreen])
+check(alone.width == 3440 && alone.height == 1440 && alone.parts == [.init(id: 1, x: 0, y: 0, width: 3440, height: 1440)], "one screen")
+check(alone.usualDegrees == 143, "text as large as on any other: \(alone.usualDegrees)°")
+let half = alone.halfSize(degrees: 180)
+check(abs(half.x - .pi / 2) < 1e-5 && abs(half.y / half.x - 1440 / 3440) < 1e-5, "half sizes along the bend")
+// A laptop's sharp screen to the left and lower
+let laptop = DeskLayout.Screen(id: 7, frame: CGRect(x: -1512, y: 458, width: 1512, height: 982), scale: 2)
+let both = DeskLayout(screens: [wideScreen, laptop])
+check(both.bounds == CGRect(x: -1512, y: 0, width: 4952, height: 1440), "around both")
+let fits = 8192.0 / 4952
+check(both.width == 8192 && both.height == Int((1440 * fits).rounded()), "no larger than a texture may be")
+check(both.parts[0].x == both.parts[1].x + both.parts[1].width && both.parts[1].x == 0, "side by side without a gap")
+check(both.parts[1].y == Int((458 * fits).rounded()) && both.parts.allSatisfy { $0.x + $0.width <= both.width && $0.y + $0.height <= both.height },
+      "where macOS has them")
+check(DeskLayout(screens: []).width == 0 && DeskLayout(screens: [laptop]).width == 3024, "none, and a sharp one alone")
+let frames2 = [wideScreen.frame, laptop.frame]
+check(DeskLayout.nearest(CGPoint(x: 5000, y: 700), on: frames2) == CGPoint(x: 3439, y: 700), "the mouse comes back at the edge")
+check(DeskLayout.nearest(CGPoint(x: -800, y: 100), on: frames2) == CGPoint(x: -800, y: 458), "to the nearer one")
+check(DeskLayout.nearest(.zero, on: []) == nil, "nowhere to go")
 
 // MARK: - HDR
 

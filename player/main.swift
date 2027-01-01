@@ -11,6 +11,7 @@
 
 import AppKit
 import AVFoundation
+import Carbon.HIToolbox
 import CoreAudio
 import Metal
 import MetalKit
@@ -52,7 +53,8 @@ struct Uniforms {
     float4 p6;       // x: camera convergence, y: 3D depth, + farther (sine of the angle each eye's video is turned by; on the flat screen a part of its width), z: mipmapped sphere video, w: cubic luma
     float4 p7;       // flat screen: half-sizes in tan units (xy), eye disparity (z), background brightness (w)
     float4 p8;       // subtitles: x on, y center (tan up), zw half-sizes in tan units
-    float4 p9;       // web page: x cursor on, yz its place on the flat screen (uv)
+    float4 p9;       // web page: x cursor on, yz its place on the flat screen (uv); w the Mac's screens: 0 no,
+                     // 1 flat … 2 bent all around the head (p7.xy are half-sizes along the bend)
     float4 p10;      // where the flat screen stands: cos/sin of its yaw (left +), cos/sin of its pitch (up +)
     float4 p11;      // surroundings: x part of the panorama straight ahead (u), y light from the screen,
                      // z a picture for each eye, w their brightness behind a 180° video
@@ -298,6 +300,52 @@ static float3 sample_video(texture2d<float> texY, texture2d<float> texCbCr, samp
     return yuv_to_rgb(saturate(yv), cc, p4.y, p4.z > 0.5);
 }
 
+// The Mac's screens: a piece of an upright cylinder one unit ahead, bent by
+// `bend` (0 flat … 1 around the head). from: where this eye is. Returns the uv;
+// foot is what one output pixel covers there, across and up, ang wide as seen
+static float2 desk_uv(float3 w, float3 from, float2 halfSize, float bend, float ang,
+                      thread float2 &foot, thread bool &valid) {
+    float flat_ = length(w.xz);
+    float reach, along, slant;
+    if (bend < 0.02) {
+        reach = -(1.0 + from.z) / min(w.z, -1e-4);
+        along = from.x + reach * w.x;
+        slant = -w.z;
+    } else {
+        float radius = 1.0 / bend;
+        float2 o = float2(from.x, from.z - (radius - 1.0)); // from the cylinder's axis
+        float a = flat_ * flat_, b = dot(o, w.xz), c = dot(o, o) - radius * radius;
+        reach = (-b + sqrt(max(b * b - a * c, 0.0))) / max(a, 1e-6);
+        float2 hit = o + reach * w.xz;
+        along = atan2(hit.x, -hit.y) * radius;
+        slant = dot(w.xz, hit) / radius;
+    }
+    valid = slant > 1e-3 && reach > 0.0;
+    foot = ang * reach * float2(flat_ / max(slant, 0.15), 1.0 / max(flat_, 0.15));
+    return float2(along, -(from.y + reach * w.y)) / (2.0 * halfSize) + 0.5;
+}
+
+// Text has to stay sharp: four samples across the output pixel from a finer
+// level than one would need, or Catmull-Rom where it is magnified. Premultiplied:
+// between screens of different heights there is nothing
+static float4 sample_desk(texture2d<float> tex, sampler s, float2 uv, float2 step) {
+    float2 texels = step * float2(tex.get_width(), tex.get_height());
+    float most = max(texels.x, texels.y);
+    float fine = saturate((most - 0.9) * 4.0);
+    float4 all = float4(0.0);
+    if (fine > 0.0) {
+        float lod = max(log2(most) - 1.0, 0.0);
+        all = 0.25 * (tex.sample(s, uv + step * float2(0.125, 0.375), level(lod))
+                    + tex.sample(s, uv + step * float2(-0.375, 0.125), level(lod))
+                    + tex.sample(s, uv + step * float2(0.375, -0.125), level(lod))
+                    + tex.sample(s, uv + step * float2(-0.125, -0.375), level(lod)));
+    }
+    if (fine < 1.0) {
+        all = mix(saturate(sample_catmull_rom(tex, s, uv)), all, fine);
+    }
+    return all;
+}
+
 // HDR and wide colours: what an ordinary video would have instead (hdr.swift)
 static float3 ordinary_colours(texture3d<float> table, float3 rgb) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
@@ -399,7 +447,18 @@ fragment float4 fs_main(VSOut in [[stage_in]],
             float2 suv = float2(0.0);
             float cover = 0.0; // how much of this pixel is the screen: its edges are smooth
             float2 beside = float2(4.0); // tan units from the nearest edge
-            if (uni.p7.x > 0.0) {
+            bool desk = uni.p9.w > 0.5;
+            float2 foot = float2(pixTan);
+            if (desk) {
+                // So near and wide that the eyes' places have to follow the head
+                float3 side = (uni.rot * float4(eye == 0 ? -1.0 : 1.0, 0.0, 0.0, 0.0)).xyz;
+                suv = desk_uv(ws, leant + to_screen(side, uni.p10) * uni.p7.z, uni.p7.xy, uni.p9.w - 1.0, pixAng, foot, valid);
+                if (valid) {
+                    beside = max(fabs(suv - 0.5) - 0.5, 0.0) * 2.0 * uni.p7.xy;
+                    float2 inside = (0.5 - fabs(suv - 0.5)) * 2.0 * uni.p7.xy / foot;
+                    cover = saturate(min(inside.x, inside.y) + 0.5);
+                }
+            } else if (uni.p7.x > 0.0) {
                 suv = flat_uv(ws, eye, uni.p7, leant, valid);
                 if (ws.z < -1e-3) {
                     beside = max(fabs(suv - 0.5) - 0.5, 0.0) * 2.0 * uni.p7.xy;
@@ -414,6 +473,11 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                 eyeTex.x *= 0.5;
             } else if (stereo == 2) {
                 eyeTex.y *= 0.5;
+            }
+            float4 screens = float4(0.0);
+            if (desk && cover > 0.0) {
+                screens = sample_desk(videoY, smpMip, saturate(suv), foot / (2.0 * uni.p7.xy));
+                cover *= screens.a;
             }
             float3 around = float3(0.0);
             if (cover < 1.0 && (uni.p7.w > 0.0 || uni.p11.y > 0.0)) {
@@ -443,7 +507,9 @@ fragment float4 fs_main(VSOut in [[stage_in]],
                     around += photo * shine * uni.p11.y * reach / (1.0 + 2.2 * far * far);
                 }
             }
-            if (cover > 0.0 && hasVideo && suv.x >= 0.0 && suv.x <= 1.0) {
+            if (desk) {
+                sampled = mix(around, screens.rgb / max(screens.a, 1e-3), cover);
+            } else if (cover > 0.0 && hasVideo && suv.x >= 0.0 && suv.x <= 1.0) {
                 float2 texels = pixTan / (2.0 * uni.p7.xy) * eyeTex;
                 float lod = max(log2(max(texels.x, texels.y)), 0.0);
                 sampled = sample_video(videoY, videoCbCr, smpMip, layout_uv(saturate(suv), stereo, eye), lod, uni.p4,
@@ -1120,7 +1186,7 @@ struct Uniforms {
     var p6: SIMD4<Float> // camera convergence, eyes' outward turn (sine), mipmapped sphere video, cubic luma
     var p7: SIMD4<Float> // flat screen: half-sizes in tan units, eye disparity, background brightness
     var p8: SIMD4<Float> // subtitles: on, center (tan up), half-sizes in tan units
-    var p9: SIMD4<Float> // web page cursor: on, uv
+    var p9: SIMD4<Float> // web page cursor: on, uv; the Mac's screens: 1 flat … 2 bent
     var p10: SIMD4<Float> // flat screen's direction: cos/sin yaw, cos/sin pitch
     var p11: SIMD4<Float> // surroundings: forward, light from the screen, two eyes, brightness behind 180°
     var p12: SIMD4<Float> // clock: where, center, half width
@@ -1576,7 +1642,7 @@ final class FramePacer {
     private var pending = false
     private var outputHostTime: UInt64 = 0
     private var firedAt = 0.0
-    private static let timebase: Double = {
+    static let timebase: Double = {
         var info = mach_timebase_info_data_t()
         mach_timebase_info(&info)
         return Double(info.numer) / Double(info.denom) * 1e-9
@@ -1621,6 +1687,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     var video: VideoSource?
     // The web browser, while it is open. Never together with a video of our own
     var web: WebBrowser?
+    // The Mac's own screens, while they are shown. Never together with either
+    var desktop: DesktopMirror?
     // What the panel and the keys control; nil — nothing is playing
     var playing: PlaybackControls? {
         if let video { return video }
@@ -1694,16 +1762,63 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var shownApart: Float = 0
 
     // A flat picture is up: a film or a web page (or nothing at all)
-    var showsScreen: Bool { showsPage || (playing != nil && config.projection == .flat) }
+    var showsScreen: Bool { desktop != nil || showsPage || (playing != nil && config.projection == .flat) }
 
     func moveScreen(dx: Double, dy: Double) {
         screenYaw -= Float(dx) * 0.002
-        screenPitch -= Float(dy) * 0.002
+        if desktop == nil { screenPitch -= Float(dy) * 0.002 } else { deskPitch -= Float(dy) * 0.002 }
     }
+
+    // MARK: The Mac's screens
+    //
+    // A monitor to work on wants another spot than a film: nearer, a little
+    // below the eyes, and bent around the head
+
+    // How wide, in degrees; until it is changed, what suits the screens
+    var deskDegrees: Float {
+        get { deskDegreesSet ?? desktop?.layout.usualDegrees ?? 90 }
+        set {
+            deskDegreesSet = max(DeskLayout.degrees.lowerBound, min(DeskLayout.degrees.upperBound, newValue))
+            UserDefaults.standard.set(deskDegreesSet, forKey: "deskDegrees")
+        }
+    }
+    private var deskDegreesSet = UserDefaults.standard.object(forKey: "deskDegrees") as? Float
+    static let usualDeskDistance: Float = 1.5, usualDeskPitch: Float = -0.05
+    var deskDistance = UserDefaults.standard.object(forKey: "deskDistance") as? Float ?? usualDeskDistance {
+        didSet {
+            deskDistance = max(ScreenGeometry.nearest, min(6, deskDistance))
+            UserDefaults.standard.set(deskDistance, forKey: "deskDistance")
+        }
+    }
+    var deskPitch = UserDefaults.standard.object(forKey: "deskPitch") as? Float ?? usualDeskPitch {
+        didSet {
+            deskPitch = max(-0.8, min(0.8, deskPitch))
+            UserDefaults.standard.set(deskPitch, forKey: "deskPitch")
+        }
+    }
+    // 0 flat … 1 around the head
+    var deskBend = UserDefaults.standard.object(forKey: "deskBend") as? Float ?? 1 {
+        didSet {
+            deskBend = max(0, min(1, deskBend))
+            UserDefaults.standard.set(deskBend, forKey: "deskBend")
+        }
+    }
+
+    private func resetDesk() {
+        deskDegreesSet = nil
+        UserDefaults.standard.removeObject(forKey: "deskDegrees")
+        (deskDistance, deskPitch, deskBend, screenYaw) = (Self.usualDeskDistance, Self.usualDeskPitch, 1, 0)
+    }
+
+    // Glides like the rest
+    private var shownDesk: SIMD2<Float>? // degrees, bend
 
     // Steps of the wheel, + is nearer
     func changeDistance(steps: Int) {
-        if showsScreen {
+        if desktop != nil {
+            deskDistance *= powf(0.88, Float(steps))
+            overlay?.showOSD(String(format: "Distance %.1f m", deskDistance))
+        } else if showsScreen {
             screenDistance *= powf(0.88, Float(steps))
             overlay?.showOSD(String(format: "Distance %.1f m", screenDistance))
         } else if playing != nil {
@@ -1760,7 +1875,10 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // The wheel alone: the size of the screen; in a 180°/360° video the zoom
     func turnWheel(steps: Int) {
-        if showsPage {
+        if desktop != nil {
+            deskDegrees += Float(steps) * 3
+            overlay?.showOSD("Screen \(Int(deskDegrees))°")
+        } else if showsPage {
             changePageSize(by: Float(steps) * 3)
         } else if showsScreen {
             changeScreenSize(by: Float(steps) * 3)
@@ -1862,6 +1980,10 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // "Reset" on the Screen page: the screen alone, not the format
     func resetScreen() {
+        if desktop != nil {
+            resetDesk()
+            return
+        }
         if !showsScreen {
             zoom = 1
             config.depth = 0
@@ -2104,9 +2226,9 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // Stop: close the file (position is saved) and return to the file list
     // The browser with its page up (not a video of it in VR)
-    private var showsPage: Bool { video == nil && web?.state == .page && web?.texture != nil }
+    private var showsPage: Bool { desktop == nil && video == nil && web?.state == .page && web?.texture != nil }
     // The frame being shown: our own video's, or the browser's picture
-    private var sourceTexture: MTLTexture? { video != nil ? video?.textureY : web?.texture }
+    private var sourceTexture: MTLTexture? { desktop != nil ? desktop?.texture : video != nil ? video?.textureY : web?.texture }
 
     // Flat screen geometry for the shader (Uniforms.p7): half-sizes in tan
     // units from the width angle and the eye picture aspect, disparity,
@@ -2115,6 +2237,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard flat else { return SIMD4(1, 1, 0, 0) }
         let light = room.light(around: sourceTexture != nil)
         guard sourceTexture != nil else { return SIMD4(0, 0, 0, light) } // surroundings only
+        if let desktop {
+            let half = desktop.layout.halfSize(degrees: shownDesk?.x ?? deskDegrees)
+            return SIMD4(half.x, half.y, ScreenGeometry.eyeShift(distance: shownDistance ?? deskDistance, film3D: false), light)
+        }
         let page = showsPage
         let aspect = PlaybackConfig.flatAspect(
             width: sourceTexture?.width ?? 0, height: sourceTexture?.height ?? 0,
@@ -2129,8 +2255,15 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func followScreen(dt: Float) {
         let step = 1 - expf(-max(0, min(0.1, dt)) * 14)
         shownYaw += (screenYaw - shownYaw) * step
-        shownPitch = (shownPitch ?? screenPitch) + (screenPitch - (shownPitch ?? screenPitch)) * step
-        shownDistance = (shownDistance ?? screenDistance) + (screenDistance - (shownDistance ?? screenDistance)) * step
+        let pitch = desktop == nil ? screenPitch : deskPitch, distance = desktop == nil ? screenDistance : deskDistance
+        shownPitch = (shownPitch ?? pitch) + (pitch - (shownPitch ?? pitch)) * step
+        shownDistance = (shownDistance ?? distance) + (distance - (shownDistance ?? distance)) * step
+        if desktop?.texture != nil {
+            let wanted = SIMD2(deskDegrees, deskBend)
+            shownDesk = (shownDesk ?? wanted) + (wanted - (shownDesk ?? wanted)) * step
+        } else {
+            shownDesk = nil
+        }
         let eye = SphereView.eye(zoom: SphereView.zoom(config.zoom, whole: config.projection.isWhole),
                                  up: config.zoomUp, left: config.zoomLeft)
         shownEye = simd_distance(eye, shownEye) < 1e-4 ? eye : shownEye + (eye - shownEye) * step
@@ -2147,6 +2280,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         case .off: return .zero
         case .view: return SIMD4(2, 0.4, 0.42, halfW * 0.85)
         case .screen:
+            guard desktop == nil else { return .zero } // the Mac has its own
             guard flat.x > 0 else { return SIMD4(1, 0, 0.72, halfW) }
             return SIMD4(1, max(0, flat.x - halfW), flat.y + halfH + 0.03, halfW)
         }
@@ -2326,6 +2460,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // off and the cursor is free — no alt-tabbing just for the mouse
         overlay?.setWorn(wornState)
         web?.setInHeadset(wornState)
+        desktop?.setWorn(wornState)
 
         guard let playing else { return }
         if !wornState {
@@ -2378,10 +2513,11 @@ final class Renderer: NSObject, MTKViewDelegate {
                 lastClickTime = nowBtn
             }
         }
-        // A single press fires once a pair can no longer happen
+        // A single press fires once a pair can no longer happen. Over the Mac's
+        // screens the mouse is the Mac's, so there it is the way to the panel
         if pendingSingleClick && nowBtn - lastClickTime > 0.45 {
             pendingSingleClick = false
-            recenter()
+            if desktop != nil { overlay?.togglePanel() } else { recenter() }
         }
         lastButton = button
 
@@ -2404,16 +2540,18 @@ final class Renderer: NSObject, MTKViewDelegate {
               let cmd = queue.makeCommandBuffer() else { return }
         statHeld += CACurrentMediaTime() - asked
         // The browser's picture has room for its own smaller copies
-        let webTexture = video == nil ? web?.texture : nil
+        let webTexture = video == nil && desktop == nil ? web?.texture : nil
+        desktop?.update(cmd)
+        let deskTexture = desktop?.texture
         // With nothing open the flat mode shows just the surroundings
-        let page = showsPage
-        let open = video?.textureY != nil || webTexture != nil
+        let desk = desktop != nil, page = showsPage || desk
+        let open = video?.textureY != nil || webTexture != nil || deskTexture != nil
         let flat = page || !open || config.projection == .flat
         let sphereMip = !flat && sphereNeedsMip()
         if webTexture != nil, flat || sphereMip {
             web?.makeMipmaps(cmd)
         }
-        let flatFrame = webTexture.map { (y: $0, cbcr: $0) } ?? (flat || sphereMip ? mipmappedVideo(cmd) : nil)
+        let flatFrame = (deskTexture ?? webTexture).map { (y: $0, cbcr: $0) } ?? (flat || sphereMip ? mipmappedVideo(cmd) : nil)
         if !flat && !sphereMip {
             mipY = nil
             mipCbCr = nil
@@ -2498,7 +2636,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 open ? 1 : 0,
                 yuvKind,
                 (video?.bt2020 ?? false) ? 1 : 0,
-                video?.isBGRA ?? false || webTexture != nil ? 1 : 0),
+                video?.isBGRA ?? false || webTexture != nil || desk ? 1 : 0),
             p5: SIMD4(
                 (passthrough?.gotFrame ?? false) ? 1 : 0,
                 (passthrough?.fovDeg ?? 150) * .pi / 180,
@@ -2508,9 +2646,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                       sphereMip ? 1 : 0, cubicLuma ? 1 : 0),
             p7: screen,
             p8: subtitle.params,
-            p9: page && overlay?.pageWithMouse != nil ? SIMD4(1, web!.cursorUV.x, web!.cursorUV.y, 0) : .zero,
+            p9: desk ? SIMD4(0, 0, 0, deskTexture == nil ? 0 : 1 + (shownDesk?.y ?? deskBend))
+                : page && overlay?.pageWithMouse != nil ? SIMD4(1, web!.cursorUV.x, web!.cursorUV.y, 0) : .zero,
             p10: SIMD4(cosf(shownYaw), sinf(shownYaw), cosf(shownPitch ?? 0), sinf(shownPitch ?? 0)),
-            p11: SIMD4(room.forward, open ? room.shine : 0, room.place.isOurs ? 1 : 0, flat ? 0 : room.lightBehindVideo),
+            p11: SIMD4(room.forward, open && !desk ? room.shine : 0, room.place.isOurs ? 1 : 0, flat ? 0 : room.lightBehindVideo),
             p12: clockParams(flat: flat ? screen : .zero),
             p13: SIMD4(flat || !open ? .zero : shownEye, 0),
             // A 180°/360° video has no distances to move against
@@ -2592,14 +2731,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             // head: where it has moved to, and the axes it was read with
             print(String(format: "[stat] fps=%.1f gpu=%.2fms cpu=%.2f/%.1fms gap=%.1fms "
                 + "lat=%.1f(%.1f..%.1f)ms out=%+.1fms look=%.1fms miss=%d mem=%.0fMB "
-                + "held=%.1fms main=%.1f/%.1fms stall=%d left=%d wrong=%d head=%@",
+                + "held=%.1fms main=%.1f/%.1fms stall=%d left=%d wrong=%d head=%@%@",
                 fps, statGpuTime / n * 1000, statCpuTime / n * 1000, statCpuMax * 1000,
                 statGapMax * 1000, statLatSum / lat * 1000,
                 (statLatCount > 0 ? statLatMin : 0) * 1000, statLatMax * 1000,
                 statOutErrSum / lat * 1000, statLookaheadSum / n * 1000,
                 statMissed, Self.memoryFootprintMB(),
                 statHeld / n * 1000, statWait / n * 1000, statWaitMax * 1000,
-                frames.takeStallCount(), statLeftOut, statWrong, tracker.positionSummary))
+                frames.takeStallCount(), statLeftOut, statWrong, tracker.positionSummary,
+                desktop?.summary(seconds: now - statLastReport) ?? ""))
             statHeld = 0
             statWait = 0
             statWaitMax = 0
@@ -2650,6 +2790,16 @@ final class PlayerView: MTKView {
         if event.keyCode == 53, r.video == nil, r.web?.state == .watching {
             r.stopVideo()
             return
+        }
+        // Over the Mac's screens the keys are for the Mac; the panel has but these
+        if r.desktop != nil {
+            switch event.keyCode {
+            case 53: r.overlay?.hide()
+            case 15: r.recenter()
+            case 25, 29: break
+            default: return
+            }
+            if event.keyCode != 25 && event.keyCode != 29 { return }
         }
         switch event.keyCode {
         case 12, 53: // Q, Esc
@@ -2851,7 +3001,7 @@ final class PlayerView: MTKView {
             r.changeDistance(steps: steps)
         } else if overlay.showsList {
             overlay.scrollPicker(rows: -steps)
-        } else if r.playing != nil {
+        } else if r.playing != nil || r.desktop != nil {
             r.turnWheel(steps: steps)
         }
     }
@@ -2991,6 +3141,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // `--zoom <percent> <depth>` (automated checks), once a video is up
     var checkZoom: (percent: Float, depth: Int)?
     var checkPanel: (page: String, file: URL)?
+    // `--desktop`: straight to the Mac's screens
+    var opensDesktop = false
+    private var hotKey: HotKey?
+    private var screenHelper: NSWindow?
 
     init(videoURL: URL?, site: URL? = nil, playFirst: Bool = false) {
         self.videoURL = videoURL
@@ -3065,6 +3219,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.open(video, from: site)
         }
         overlay.onOpenWeb = { [weak self] in self?.openWeb(nil) }
+        overlay.onOpenDesktop = { [weak self] in self?.openDesktop() }
+        overlay.onCloseDesktop = { [weak self] in self?.closeDesktop() }
         renderer.room.onMessage = { [weak renderer] text, seconds in renderer?.overlay?.showOSD(text, duration: seconds) }
         renderer.room.onChange = { [weak renderer] in renderer?.overlay?.roomChanged() }
         renderer.room.onArrival = { [weak renderer] place in renderer?.settle(in: place) }
@@ -3119,6 +3275,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.isPaused = true
         view.enableSetNeedsDisplay = false
         playerView = view
+        if vrScreen != nil { overlay.catcher = MenuCatcher(target: view) }
+        hotKey = HotKey(keyCode: kVK_ANSI_V, modifiers: controlKey | optionKey) { [weak self] in
+            self?.renderer.overlay?.togglePanel()
+        }
+        if hotKey == nil { print("[player] the shortcut ⌃⌥V is taken by another app") }
 
         if vrScreen != nil {
             // The borderless headset window intentionally does NOT become key:
@@ -3234,7 +3395,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // No file — open the picker in the headset right away
-        if let web = startWeb {
+        if opensDesktop || takeNote() {
+            openDesktop()
+        } else if let web = startWeb {
             openWeb(WebAddress.destination(for: web))
             if let script = webScript { renderer.web?.perform(script: script) }
         } else if let site = startSite {
@@ -3418,6 +3581,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSButton(title: title, target: self, action: action)
         }
         let actions = NSStackView(views: [
+            push("Show Mac in headset", #selector(openDesktop)),
             push("Web browser", #selector(openWebOnMonitor)),
             push("Open video…", #selector(openFileOnMonitor)),
             push("Add site…", #selector(addSite)),
@@ -3475,6 +3639,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 dur = Self.timeText(item.duration.seconds)
             }
             set("pos", "\(pos) / \(dur) · \(v.player.rate == 0 ? "paused" : "playing")")
+        } else if r.desktop != nil {
+            set("file", "your Mac’s screens")
+            set("pos", "—")
         } else if let web = r.web {
             set("file", web.title.isEmpty ? "web browser" : web.title)
             set("pos", web.video == nil ? "—" : "\(Self.timeText(web.position)) / "
@@ -3563,6 +3730,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !runningInPreview { window.level = .normal }
         guard accessHelperWindow == nil else { return }
 
+        accessHelperWindow = helper(
+            title: "VR Player — Access to your videos",
+            text: "macOS has to let VR Player read the folder with your videos. It asks again after every update.\n\n"
+                + "1.  Look for a small window that asks about it and click Allow.\n\n"
+                + "2.  If there is none: click “Open access settings” and switch VR Player on. "
+                + "If it is on already, that was for the last version: remove it with “–”, add it again with “+”, "
+                + "then click “Restart VR Player”.",
+            buttons: [("Open access settings", #selector(openFullDiskAccess)), ("Restart VR Player", #selector(restart))])
+        print("[player] window about access opened on the monitor")
+    }
+
+    // A window on the monitor that says what to do
+    private func helper(title: String, text: String, buttons: [(String, Selector)]) -> NSWindow {
         let deskScreen = NSScreen.screens.first { !$0.localizedName.localizedCaseInsensitiveContains("PS VR2") }
             ?? NSScreen.main!
         let size = NSSize(width: 540, height: 262)
@@ -3572,33 +3752,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             width: size.width, height: size.height)
 
         let helper = NSWindow(
-            contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false,
+            contentRect: frame, styleMask: [.titled, .closable], backing: .buffered, defer: false,
             screen: deskScreen)
         helper.isReleasedWhenClosed = false
-        helper.title = "VR Player — Access to your videos"
+        helper.title = title
         helper.level = .floating
 
-        let label = NSTextField(wrappingLabelWithString:
-            "macOS has to let VR Player read the folder with your videos. It asks again after every update.\n\n"
-            + "1.  Look for a small window that asks about it and click Allow.\n\n"
-            + "2.  If there is none: click “Open access settings” and switch VR Player on. "
-            + "If it is on already, that was for the last version: remove it with “–”, add it again with “+”, "
-            + "then click “Restart VR Player”.")
+        let label = NSTextField(wrappingLabelWithString: text)
         label.frame = NSRect(x: 20, y: 60, width: size.width - 40, height: size.height - 76)
         label.font = .systemFont(ofSize: 13)
         helper.contentView?.addSubview(label)
 
-        for (i, (title, action)) in [("Open access settings", #selector(openFullDiskAccess)),
-                                     ("Restart VR Player", #selector(restart))].enumerated() {
+        for (i, (title, action)) in buttons.enumerated() {
             let button = NSButton(title: title, target: self, action: action)
             button.frame = NSRect(x: 20 + i * 250, y: 16, width: 240, height: 32)
             button.bezelStyle = .rounded
             helper.contentView?.addSubview(button)
         }
-
         helper.orderFrontRegardless()
-        accessHelperWindow = helper
-        print("[player] window about access opened on the monitor")
+        return helper
     }
 
     // What was allowed in the settings counts from the next start
@@ -3651,6 +3823,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // A local file
     func loadVideo(_ url: URL) {
         guard renderer != nil else { return }
+        if renderer.desktop != nil { closeDesktop() }
         openGeneration += 1
         cancelRemux()
         if Remuxer.handles(url) {
@@ -3724,6 +3897,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             url == nil ? web.comeForward() : web.open(url)
             return
         }
+        if renderer.desktop != nil { closeDesktop() }
         if let video = renderer.video {
             video.savePosition()
             video.stop()
@@ -3748,6 +3922,109 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openWebOnMonitor() { openWeb(nil) }
+
+    // MARK: - The Mac's screens
+
+    @objc private func openDesktop() {
+        guard let renderer else { return }
+        openGeneration += 1 // drops a video still being fetched
+        cancelRemux()
+        if renderer.desktop != nil {
+            renderer.overlay?.hide()
+            return
+        }
+        if let video = renderer.video {
+            video.savePosition()
+            video.stop()
+            renderer.video = nil
+        }
+        if let web = renderer.web {
+            renderer.web = nil // before it says that it is closed: the file list isn't wanted
+            web.close()
+        }
+        let desktop = DesktopMirror(device: renderer.device, headset: runningInPreview ? 0 : headsetDisplayID)
+        desktop.onState = { [weak self, weak desktop] state in
+            guard let self, let desktop, self.renderer.desktop === desktop else { return }
+            self.desktopChanged(state)
+        }
+        renderer.desktop = desktop
+        renderer.screenYaw = 0
+        renderer.overlay?.desktopOpened()
+        print("[desktop] opening")
+        desktop.setWorn(true)
+    }
+
+    private func desktopChanged(_ state: DesktopMirror.State) {
+        guard let overlay = renderer?.overlay else { return }
+        print("[desktop] \(state)")
+        hideScreenHelper()
+        switch state {
+        case .starting: break
+        case .running:
+            overlay.setStickyOSD(nil)
+            overlay.showOSD(runningInPreview ? "⌃⌥V: menu" : "Headset button or ⌃⌥V: menu", duration: 5)
+        case .denied:
+            overlay.setStickyOSD("Take the headset off: macOS has to allow this first")
+            showScreenHelper()
+        case .noScreen:
+            overlay.showOSD("No other screen is connected to your Mac", duration: 6)
+            closeDesktop()
+        case .failed(let why):
+            overlay.showOSD(why, duration: 6)
+            closeDesktop()
+        }
+    }
+
+    private func closeDesktop() {
+        guard let renderer, let desktop = renderer.desktop else { return }
+        renderer.desktop = nil
+        desktop.close()
+        HeadsetAudio.giveBackOutput()
+        hideScreenHelper()
+        renderer.overlay?.setStickyOSD(nil)
+        renderer.screenYaw = 0
+        NSApp.activate(ignoringOtherApps: true)
+        renderer.overlay?.desktopClosed()
+    }
+
+    // macOS asks with a small window of its own, which leads to the settings.
+    // This one says what to do there, and stays
+    private func showScreenHelper() {
+        guard screenHelper == nil else { return }
+        screenHelper = helper(
+            title: "VR Player — Your Mac’s screens in the headset",
+            text: "To show your screens in the headset, macOS has to let VR Player record them. "
+                + "Nothing is saved or sent. It asks again after every update.\n\n"
+                + "1.  Click “Open settings” and switch VR Player on. If it is on already, that was for the last "
+                + "version: remove it with “–”, then add it again with “+”.\n\n"
+                + "2.  Click “Restart VR Player”. Your screens then come up by themselves. If macOS asks about "
+                + "“bypassing the window picker”, click Allow.",
+            buttons: [("Open settings", #selector(openScreenSettings)), ("Restart VR Player", #selector(restartToDesktop))])
+        print("[desktop] window about access opened on the monitor")
+    }
+
+    private func hideScreenHelper() {
+        screenHelper?.orderOut(nil)
+        screenHelper = nil
+    }
+
+    @objc private func openScreenSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // The next start goes straight back to the screens, if it comes soon
+    @objc private func restartToDesktop() {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "desktopNext")
+        restart()
+    }
+
+    private func takeNote() -> Bool {
+        let noted = UserDefaults.standard.double(forKey: "desktopNext")
+        UserDefaults.standard.removeObject(forKey: "desktopNext")
+        return Date().timeIntervalSince1970 - noted < 600 && videoURL == nil
+    }
 
     // MARK: - Sites, managed on the monitor
 
@@ -3824,7 +4101,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         add("VR Player", [NSMenuItem(title: "Quit VR Player", action: #selector(NSApplication.terminate(_:)),
                                      keyEquivalent: "q")])
-        add("File", [own("Web Browser", #selector(openWebOnMonitor), "b"),
+        add("File", [own("Show Mac in Headset", #selector(openDesktop), "d"),
+                     own("Web Browser", #selector(openWebOnMonitor), "b"),
                      own("Open Video…", #selector(openFileOnMonitor), "o"),
                      own("Add Site…", #selector(addSite), "n"),
                      own("Remove Site…", #selector(removeSite), "")])
@@ -4008,6 +4286,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         remuxer?.cancel(wait: true)
+        renderer?.desktop?.close()
+        HeadsetAudio.giveBackOutput()
         renderer?.web?.close()
         renderer?.video?.savePosition()
         renderer?.overlay?.hide()
@@ -4063,6 +4343,8 @@ if let i = CommandLine.arguments.firstIndex(of: "--lean") {
     let cm = CommandLine.arguments.dropFirst(i + 1).prefix(3).compactMap(Float.init)
     if cm.count == 3 { HeadTracker.pretended = SIMD3(cm[0], cm[1], cm[2]) / 100 }
 }
+delegate.opensDesktop = args.contains("--desktop")
+DesktopMirror.standIn = argument(after: "--desk-from").map { URL(fileURLWithPath: $0) }
 UIOverlay.slowList = argument(after: "--slow-list").flatMap(Double.init) ?? 0
 if let page = argument(after: "--panel"), let file = argument(after: page) {
     delegate.checkPanel = (page, URL(fileURLWithPath: file))

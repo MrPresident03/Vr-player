@@ -118,6 +118,20 @@ run zoom-panel 8 "$PWD/work/Zoom clip_180_SBS.mp4" --panel screen "$PWD/out/show
 defaults write "$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")" lastBrowser files
 run slow-list 7 --slow-list 30 --monitor-window
 run slow-done 14 --slow-list 5 --monitor-window
+# The Mac's own screens: a picture of this one bent around the head, and its page of the panel
+screencapture -x work/desk.png
+run desk-picture 9 --desktop --desk-from "$PWD/work/desk.png"
+run desk-panel 9 --desktop --desk-from "$PWD/work/desk.png" --panel desktop "$PWD/out/shown-desktop.png"
+# The real ones: first macOS says no, then it is allowed (only possible on a machine like this one)
+run desk-denied 8 --desktop --monitor-window
+if [[ desk-real =~ ^($ONLY) ]]; then
+	sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "INSERT OR REPLACE INTO access
+		(service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags, last_modified)
+		VALUES ('kTCCServiceScreenCapture', '$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")', 0, 2, 4, 1, 'UNUSED', 0, strftime('%s','now'))" \
+		&& echo "screen capture allowed for the checks" || echo "could not allow screen capture"
+	sudo pkill tccd || true
+fi
+run desk-real 14 --desktop
 # The headset comes off: the same page as a window on the monitor
 run web-monitor 14 --web "$PAGE?src=clip.mp4" --web-do "wait 4; off; wait 2; on; wait 2; off; wait 1"
 run web-again 14 --web "$PAGE?src=clip.mp4" --web-do "wait 4; off; wait 2; on; wait 2; say; watch; wait 2; say"
@@ -181,6 +195,11 @@ has lean "head=+40,+0,-20cm"
 has place-film "Cinema is here"
 has place-film "\\[room\\] Cinema, 4096×2048"
 has place-missing "can't fetch Lake pier: answer 404"
+has desk-picture "\\[desktop\\] running"
+has desk-picture "desk=picture"
+has desk-denied "\\[desktop\\] denied"
+has desk-denied "\\[desktop\\] window about access"
+if [[ desk-real =~ ^($ONLY) ]]; then grep -a "\[desktop\]\| desk=" out/desk-real.log | head -12; fi
 has slow-list "window about access opened"
 has slow-done "macOS has its answer"
 has web-again "\\[check\\] page.*2560×1544"

@@ -132,8 +132,9 @@ enum HeadsetAudio {
     // MARK: - The Mac's output
     //
     // Web pages play through whatever output the Mac is set to; there is no way
-    // to send one page elsewhere. So while the browser is in use in the headset
-    // the Mac's output is the headset, and afterwards what it was before
+    // to send one page elsewhere. So while the browser (or the Mac's own screens)
+    // is in use in the headset the Mac's output is the headset, and afterwards
+    // what it was before
 
     private static let savedKey = "outputBeforeBrowser"
 
@@ -143,7 +144,7 @@ enum HeadsetAudio {
               let uid = text(current, kAudioDevicePropertyDeviceUID) else { return }
         UserDefaults.standard.set(uid, forKey: savedKey)
         if setDefaultOutput(headset.id) {
-            print("[audio] Mac sound output: \(headset.name), for the browser, volume \(volume.map { "\(Int($0 * 100))%" } ?? "unknown")")
+            print("[audio] Mac sound output: \(headset.name), volume \(volume.map { "\(Int($0 * 100))%" } ?? "unknown")")
         } else {
             UserDefaults.standard.removeObject(forKey: savedKey)
         }

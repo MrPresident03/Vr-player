@@ -1,10 +1,11 @@
 # VR Player
 
-A small, fast VR video player for a PlayStation VR2 connected to an Apple Silicon Mac through Sony's PC adapter. It plays your own video files, videos on websites such as DeoVR and YouTube, and sites that offer their videos to VR players. Nothing else: no games, no desktop windows.
+A small, fast VR video player for a PlayStation VR2 connected to an Apple Silicon Mac through Sony's PC adapter. It plays your own video files, videos on websites such as DeoVR and YouTube, sites that offer their videos to VR players, and your Mac's own screens. No games.
 
 - 180°, 360°, fisheye, and ordinary 2D and 3D films on a virtual screen
 - Side-by-side and top-and-bottom 3D, picked up from the file name, the file itself or the site
 - A small web browser on a big screen; **Watch in VR** wraps the page's playing video around you
+- Your Mac's screens on a large curved screen around you, with your own mouse and keyboard
 - Video goes from the Mac's hardware decoder straight to the headset, with no screen capture in between
 - Places to watch in, lit by the film: a space deck at Jupiter or Saturn, the Moon, under an aurora, in the mountains (with real depth), and photographs of a cinema, a theatre, a beach…; and a clock
 - Mouse and keyboard control; remembers your place and picture settings for each video
@@ -62,6 +63,15 @@ Both have sliders under **Zoom…** in the panel, and both are remembered for ea
 ### Places and the clock
 
 **Place…** in the panel changes what is around the screen. The first five are made for this player, with a picture for each eye. A place is fetched the first time you choose it (5–60 MB) and kept on the Mac. **Room light** dims them. The clock can sit above the screen, stay in view, or be off.
+
+### Your Mac's screens
+
+Click **🖥 Mac** in the headset's panel, or **Show Mac in headset** in the window on your monitor. Your screens come up bent around you, and the mouse and keyboard work on the Mac as always, in every app.
+
+- **The button on the headset**, or **⌃⌥V**, brings up the panel: size, distance, height, curve, sound, place, and **Close**. Press again (or click beside it, or **Esc**) and the mouse is back on the Mac. Hold the button to centre the screen in front of you.
+- macOS has to allow it first: a window on your monitor says what to click. macOS then asks once more whether VR Player may "bypass the window picker": click **Allow**. It asks again after every update. Nothing is saved or sent.
+- The headset shows about 19 pixels per degree, a monitor on a desk 40 or more. Everyday text is readable, small print wants a larger screen (**Size**) or larger text on the page (⌘ +).
+- Copy-protected films (Netflix, Apple TV) stay black.
 
 ### Websites
 

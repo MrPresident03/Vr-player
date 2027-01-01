@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-A lightweight PS VR2 video player for Apple Silicon Macs, forked from GAV PSVR2 Player (see README). The owner's priorities: plays local VR files, websites (DeoVR, YouTube) and sites with an open video list, highly optimised, light, few features. Not in scope for now: Plex, games, Mac windows.
+A lightweight PS VR2 video player for Apple Silicon Macs, forked from GAV PSVR2 Player (see README). The owner's priorities: plays local VR files, websites (DeoVR, YouTube) and sites with an open video list, the Mac's own screens as a monitor, highly optimised, light, few features. Not in scope for now: Plex, games, Mac windows.
 
 ## Commands
 
@@ -14,6 +14,7 @@ player/play [file]    # launch and follow the log
 - Every push to `main` runs `.github/workflows/build.yml`: checks, build, `ci/try.sh` (runs the app without a headset, against a clip and the stand-in site `ci/site.py`, printing its logs and, as base64 `PICTURE` lines, screenshots), then a release with `VR-Player.dmg`.
 - New Swift files must be added to `CORE` or `APP_SWIFT` in `player/Makefile`. Keep `CORE` free of AppKit and libusb.
 - `--site <address> [--play-first]` opens a site at launch, `--web <address> --web-do "<steps>"` a page (automated checks; steps in `WebBrowser.perform(script:)`). `--place <id> [--places-from <address>]` chooses a place, `--panel <page> <file>` shows a page of the panel and saves its picture. `ci/try.sh web` runs only the web part. The checks use stand-in pages, never the real sites.
+- `--desktop [--desk-from <picture>]` opens the Mac's screens (or a picture instead of them).
 - The app is ad-hoc signed, so macOS forgets its permissions after each update.
 
 ## Architecture
@@ -87,6 +88,13 @@ One fullscreen-triangle pass. The Metal shader is an inline string (`shaderSourc
 - Web audio can only go to the Mac's default output: `HeadsetAudio.takeOverOutput` switches it while the browser is in the headset and `giveBackOutput` restores it (also at the next launch after a crash).
 - One volume (`Renderer.volume`): the headset's own, if the sound goes there; a page's or file's only without it. `makeAudible` undoes silence when a video starts; every change made elsewhere is logged (`[audio] … not by the player`), because the owner reported the volume dropping to 0 by itself.
 - The user agent is WebKit's plus `Version/… Safari/… VRPlayer/1.0`.
+
+### The Mac's screens
+
+- `desktop.swift` (`DesktopMirror`): one `SCStream` per display except the headset's, blitted into one mipmapped picture as macOS has arranged them (`DeskLayout` in `deskspace.swift`, Foundation only, covered by the checks; clear where there is no screen). `p9.w` switches the shader to `desk_uv`: a piece of a cylinder (`deskBend` 0 flat … 1 around the head), with each eye's place following the head, because a screen this near and wide gets wrong parallax otherwise. `sample_desk` takes four samples from a finer level: with plain trilinear, text is mush at the headset's ~19 px/deg.
+- The mouse and the keyboard stay with the Mac. The panel is called with the headset's button or ⌃⌥V (`HotKey`, Carbon, needs no permission). While it is up, `MenuCatcher`, a non-activating key panel over the headset's display, takes the mouse and the keys, so the app in front stays in front and no activation can be refused. The mouse is kept off the headset's display (`keepMouseOnScreens`), which lies next to the others.
+- macOS wants "Screen & System Audio Recording" (lost with every update like the rest), counts it from the next start, and then asks once more about "bypassing the window picker". `showScreenHelper` explains it on the monitor; "Restart VR Player" there comes back to the screens (`desktopNext`). Capturing stops while the headset is off. `[stat]` ends in `desk=<pictures a second> <their age>`.
+- Capturing shows macOS's recording indicator and costs a refresh or two of latency (see Web browser); `FrameQueue` adapts. Not yet measured in the owner's headset.
 
 ### Windows and input
 

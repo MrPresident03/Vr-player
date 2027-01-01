@@ -82,6 +82,10 @@
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>To access videos in the Downloads folder.</string>
 
+	<!-- The Mac's own screens in the headset (desktop.swift) -->
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>To show your Mac's screens in the headset. Nothing is saved or sent.</string>
+
 	<!-- Plain http for home servers and for pages in the web browser; everything else has to be https -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
