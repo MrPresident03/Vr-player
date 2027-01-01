@@ -1,0 +1,33 @@
+name: Thumbs
+on:
+  push:
+    branches: [sharp]
+permissions:
+  contents: write
+jobs:
+  two:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - run: pip install -q numpy opencv-python-headless
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > t.py <<'P'
+          import json,urllib.request,sys,base64,cv2,numpy as np
+          def get(u):
+              return urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'VRPlayer/1.0'}),timeout=300).read()
+          for id,yaw,pitch,key in (('umhlanga_sunrise',36,2,.30),('moonlit_golf',18,4,.16)):
+              d=json.loads(get(f'https://api.polyhaven.com/files/{id}')); f=d['hdri']['8k']; u=(f.get('hdr') or f['exr'])['url']; print(id,u)
+              open('x.hdr','wb').write(get(u)); a=cv2.imread('x.hdr',cv2.IMREAD_UNCHANGED)[...,:3].astype(np.float32); print(a.shape)
+              y=a@np.array([.0722,.7152,.2126],np.float32); a*=key/np.exp(np.log(y+1e-5).mean())
+              # a film-like curve, on brightness mostly, so that the colours stay
+              y=(a@np.array([.0722,.7152,.2126],np.float32))[...,None]; c=lambda v: v*(2.51*v+.03)/(v*(2.43*v+.59)+.14)
+              o=.5*c(a*.8)+.5*a*(c(y*.8)/np.maximum(y,1e-6)); o=np.clip(o,0,1)**(1/2.2)
+              o=(o*255+.5+np.random.default_rng(0).uniform(-.5,.5,o.shape)).clip(0,255).astype(np.uint8); cv2.imwrite(f'{id}.jpg',o,[1,92])
+              H,W=o.shape[:2]; w,h=800,500; F=w/2/np.tan(np.radians(44)); X,Y=np.meshgrid(np.arange(w)-w/2+.5,h/2-.5-np.arange(h)); v=np.stack([X,Y,np.full_like(X,F)],-1); v/=np.linalg.norm(v,axis=-1,keepdims=True); p=np.radians(pitch)
+              yy=v[...,1]*np.cos(p)+v[...,2]*np.sin(p); zz=-v[...,1]*np.sin(p)+v[...,2]*np.cos(p); m=cv2.GaussianBlur(o,(0,0),1.2)
+              t=cv2.remap(m,(((np.arctan2(v[...,0],zz)+np.radians(yaw))/(2*np.pi)+.5)%1*W).astype(np.float32),((.5-np.arcsin(yy)/np.pi)*H).astype(np.float32),cv2.INTER_LINEAR,borderMode=cv2.BORDER_WRAP)
+              print('PICTURE',id,base64.b64encode(cv2.imencode('.jpg',cv2.resize(t,(400,250),interpolation=cv2.INTER_AREA),[1,92])[1]).decode())
+          P
+          python3 t.py && ls -la *.jpg && gh release upload places-1 umhlanga_sunrise.jpg moonlit_golf.jpg --clobber -R "$GITHUB_REPOSITORY"
